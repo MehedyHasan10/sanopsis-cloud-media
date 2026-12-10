@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+// Internal media processing service hosted by the delivery process. The API calls it to render
+// image derivatives into the same cache the public origin serves from (Transformation Studio,
+// POST /assets/:id/transform, eager transformations). Only references cross the wire.
+package cloudmedia.media.v1;
+
+service MediaProcessing {
+  rpc RenderImage(RenderImageRequest) returns (RenderImageResponse);
+  rpc InvalidateAsset(InvalidateAssetRequest) returns (InvalidateAssetResponse);
+}
+
+message RenderImageRequest {
+  string asset_id = 1;
+  // Transformation string (named transformations allowed), e.g. "w_500,h_300,c_fill,f_webp".
+  string transformation = 2;
+  // Explicit output format; empty = derived from the transformation or the source.
+  string format = 3;
+  // Bypass strict-transformation checks (caller is an authenticated API principal).
+  bool trusted = 4;
+}
+
+message RenderImageResponse {
+  string derivative_id = 1;
+  string object_key = 2;
+  string mime = 3;
+  int64 size = 4;
+  int32 width = 5;
+  int32 height = 6;
+  string format = 7;
+  bool cached = 8;
+  string canonical_transformation = 9;
+  int64 duration_ms = 10;
+}
+
+message InvalidateAssetRequest {
+  string asset_id = 1;
+  // When true, also delete stored derivatives (replace / unpublish / purge).
+  bool purge_derivatives = 2;
+}
+
+message InvalidateAssetResponse {
+  int32 purged = 1;
+}

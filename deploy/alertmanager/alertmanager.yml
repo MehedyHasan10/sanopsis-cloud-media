@@ -1,0 +1,37 @@
+# CloudMedia Alertmanager (optional, COMPOSE_PROFILES=...,alerting). install.sh installs this file
+# once and never overwrites your edits. Configure at least one receiver, then:
+#   docker compose --env-file .env.prod -f compose.prod.yaml up -d alertmanager
+# Reference: https://prometheus.io/docs/alerting/latest/configuration/
+global:
+  resolve_timeout: 5m
+  # smtp_smarthost: 'smtp.example.com:587'
+  # smtp_from: 'alerts@example.com'
+  # smtp_auth_username: 'alerts@example.com'
+  # smtp_auth_password_file: /etc/alertmanager/smtp_password   # keep secrets out of this file
+
+route:
+  receiver: default
+  group_by: [alertname, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="critical"']
+      receiver: default
+      repeat_interval: 1h
+
+receivers:
+  - name: default
+    # Uncomment one or more:
+    # email_configs:
+    #   - to: 'ops@example.com'
+    #     send_resolved: true
+    # webhook_configs:
+    #   - url: 'https://hooks.example.com/alertmanager'
+    #     send_resolved: true
+
+inhibit_rules:
+  # A dead target makes its latency/error alerts meaningless.
+  - source_matchers: ['alertname="CloudMediaTargetDown"']
+    target_matchers: ['severity="warning"']
+    equal: [instance]

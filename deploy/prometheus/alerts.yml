@@ -1,0 +1,276 @@
+# CloudMedia alert rules. Thresholds assume the default sizing (32 GB / 8 vCPU); tune them to
+# your traffic. Severity: critical = page someone, warning = look within business hours.
+groups:
+  - name: cloudmedia-availability
+    rules:
+      - alert: CloudMediaTargetDown
+        expr: up{job=~"cloudmedia-.*"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: '{{ $labels.service }} ({{ $labels.instance }}) is down'
+          description: 'Prometheus cannot scrape {{ $labels.job }} on {{ $labels.instance }} for 2 minutes.'
+
+      - alert: CloudMediaServiceAbsent
+        expr: |
+          absent(up{job="cloudmedia-api"} == 1)
+          or absent(up{job="cloudmedia-delivery"} == 1)
+          or absent(up{job="cloudmedia-worker", service="worker-general"} == 1)
+          or absent(up{job="cloudmedia-worker", service="worker-media"} == 1)
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: 'A CloudMedia process has no healthy instance'
+          description: 'api, delivery, worker-general or worker-media has no scrapeable instance (containers stopped or crash-looping).'
+
+      - alert: CloudMediaExporterDown
+        expr: up{job=~"node|postgres|redis"} == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Exporter {{ $labels.job }} is down'
+          description: 'Host or datastore metrics are missing; disk and datastore alerts cannot fire. For "node", check NODE_EXPORTER_LISTEN and the UFW rule (docs/OPERATIONS.md).'
+
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: 'PostgreSQL is unreachable'
+          description: 'postgres-exporter cannot connect to PostgreSQL.'
+
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Redis is unreachable'
+          description: 'Queues, rate limits and sessions depend on Redis.'
+
+  - name: cloudmedia-http
+    rules:
+      - alert: CloudMediaHigh5xxRate
+        expr: |
+          (
+            sum by (job) (rate(cloudmedia_http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum by (job) (rate(cloudmedia_http_request_duration_seconds_count[5m]))
+          ) > 0.05
+          and sum by (job) (rate(cloudmedia_http_request_duration_seconds_count[5m])) > 0.2
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: '{{ $labels.job }}: {{ $value | humanizePercentage }} of requests fail with 5xx'
+          description: 'More than 5% server errors over 5 minutes.'
+
+      - alert: CloudMediaDelivery5xxRate
+        expr: |
+          (
+            sum(rate(cloudmedia_delivery_requests_total{status=~"5.."}[5m]))
+            / sum(rate(cloudmedia_delivery_requests_total[5m]))
+          ) > 0.02
+          and sum(rate(cloudmedia_delivery_requests_total[5m])) > 0.5
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Media delivery: {{ $value | humanizePercentage }} 5xx responses'
+          description: 'The public media origin is failing (storage, transform saturation or crashes).'
+
+      - alert: CloudMediaHighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, job) (rate(cloudmedia_http_request_duration_seconds_bucket{route!~".*(upload|download|export).*"}[5m]))
+          ) > 1
+          and sum by (job) (rate(cloudmedia_http_request_duration_seconds_count[5m])) > 0.2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $labels.job }} p95 latency is {{ $value | humanizeDuration }}'
+          description: 'p95 request latency above 1 s for 10 minutes (uploads/downloads excluded).'
+
+      - alert: CloudMediaTransformSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(cloudmedia_transform_duration_seconds_bucket[10m]))) > 5
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Image transformations p95 = {{ $value | humanizeDuration }}'
+          description: 'New derivatives take more than 5 s to render (CPU saturation or very large inputs). Consider more delivery replicas or CPUs.'
+
+      - alert: CloudMediaEventLoopLag
+        expr: cloudmedia_nodejs_eventloop_lag_p99_seconds > 0.5
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $labels.service }} ({{ $labels.instance }}) event loop lag {{ $value | humanizeDuration }}'
+          description: 'The Node.js event loop is blocked; requests queue up.'
+
+  - name: cloudmedia-storage
+    rules:
+      - alert: DiskUsageWarning
+        expr: |
+          100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|fuse.*"}
+                   / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|fuse.*"}) > 80
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Disk {{ $labels.mountpoint }} is {{ $value | printf "%.1f" }}% full'
+          description: 'Above 80%. Review derived-cache size, trash retention and local backups (docs/OPERATIONS.md, Storage).'
+
+      - alert: DiskUsageCritical
+        expr: |
+          100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|fuse.*"}
+                   / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|fuse.*"}) > 90
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Disk {{ $labels.mountpoint }} is {{ $value | printf "%.1f" }}% full'
+          description: 'Above 90%: CloudMedia refuses new uploads at the critical threshold. Free space now.'
+
+      - alert: DiskWillFillIn24h
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|fuse.*"}[6h], 24 * 3600) < 0
+          and node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs|fuse.*"} > 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Disk {{ $labels.mountpoint }} will be full within 24 h at the current rate'
+          description: 'Linear prediction over the last 6 hours.'
+
+  - name: cloudmedia-queues
+    rules:
+      - record: cloudmedia:queue_waiting:sum
+        expr: |
+          sum by (queue) (
+            label_replace(redis_key_size{key=~"cm:[^:]+:(wait|prioritized)"}, "queue", "$1", "key", "cm:([^:]+):.*")
+          )
+      - record: cloudmedia:queue_failed:sum
+        expr: |
+          sum by (queue) (
+            label_replace(redis_key_size{key=~"cm:[^:]+:failed"}, "queue", "$1", "key", "cm:([^:]+):.*")
+          )
+
+      - alert: QueueBacklog
+        expr: cloudmedia:queue_waiting:sum{queue!~"video|document"} > 500
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Queue {{ $labels.queue }} has {{ $value }} waiting jobs'
+          description: 'Jobs arrive faster than worker-general processes them for 15 minutes.'
+
+      - alert: MediaQueueBacklog
+        expr: cloudmedia:queue_waiting:sum{queue=~"video|document"} > 50
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Queue {{ $labels.queue }} has {{ $value }} waiting jobs'
+          description: 'worker-media is saturated; raise WORKER_MEDIA_CPUS/memory or add a replica.'
+
+      - alert: QueueStalled
+        expr: |
+          cloudmedia:queue_waiting:sum > 0
+          unless on (queue) sum by (queue) (rate(cloudmedia_job_duration_seconds_count[15m])) > 0
+        for: 20m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Queue {{ $labels.queue }} is not making progress'
+          description: '{{ $value }} jobs wait but none finished in 20 minutes (worker down, paused queue or stuck job).'
+
+      - alert: FailedJobsSpike
+        expr: sum by (queue) (increase(cloudmedia_job_duration_seconds_count{status=~"failed|error"}[15m])) > 10
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} {{ $labels.queue }} jobs failed in 15 minutes'
+          description: 'Inspect Admin > Queues > failed jobs, then retry or fix the cause.'
+
+      - alert: FailedJobsGrowing
+        expr: delta(cloudmedia:queue_failed:sum[30m]) > 20
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Failed set of queue {{ $labels.queue }} grew by {{ $value | printf "%.0f" }} in 30 minutes'
+          description: 'Jobs exhaust their retries.'
+
+  - name: cloudmedia-resources
+    rules:
+      - alert: HostMemoryHigh
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 0.9
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Host memory {{ $value | humanizePercentage }} used'
+          description: 'Less than 10% available memory; containers risk OOM kills.'
+
+      - alert: HostOomKill
+        expr: increase(node_vmstat_oom_kill[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: 'The kernel OOM killer fired on the host'
+          description: 'A process was killed for memory (journalctl -k | grep -i oom). Check container memory limits.'
+
+      - alert: HostCpuSaturated
+        expr: 1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.9
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Host CPU {{ $value | humanizePercentage }} busy for 15 minutes'
+          description: 'Media processing may be lagging; see the scaling section in docs/OPERATIONS.md.'
+
+      - alert: CloudMediaProcessMemoryHigh
+        # Adjust to ~85% of the matching *_MEM_LIMIT in .env.prod.
+        expr: cloudmedia_process_resident_memory_bytes{service=~"api|delivery"} > 1.3e9
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $labels.service }} ({{ $labels.instance }}) uses {{ $value | humanize1024 }}B RSS'
+          description: 'Close to the container memory limit (default 1.5 GiB).'
+
+      - alert: PostgresConnectionsHigh
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: 'PostgreSQL uses {{ $value | humanizePercentage }} of max_connections'
+          description: 'Raise PG_MAX_CONNECTIONS or reduce pool sizes.'
+
+      - alert: RedisMemoryHigh
+        expr: redis_memory_max_bytes > 0 and (redis_memory_used_bytes / redis_memory_max_bytes) > 0.85
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Redis uses {{ $value | humanizePercentage }} of maxmemory'
+          description: 'With noeviction, Redis rejects writes (queues stop) at 100%. Raise REDIS_MAXMEMORY or clean finished jobs.'
+
+      - alert: RedisRejectedConnections
+        expr: increase(redis_rejected_connections_total[10m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: 'Redis rejected client connections'
+          description: 'maxclients reached or memory pressure.'
+
+  - name: cloudmedia-backups
+    rules:
+      # These rules only apply when deploy/scripts/backup.sh (systemd timer) is used.
+      - alert: BackupStale
+        expr: time() - cloudmedia_backup_last_success_timestamp_seconds > 26 * 3600
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: 'No successful scripted backup for {{ $value | humanizeDuration }}'
+          description: 'Check: systemctl status cloudmedia-backup.service; journalctl -u cloudmedia-backup.'
+
+      - alert: BackupFailed
+        expr: |
+          (cloudmedia_backup_last_failure_timestamp_seconds > cloudmedia_backup_last_success_timestamp_seconds)
+          or (cloudmedia_backup_last_failure_timestamp_seconds unless cloudmedia_backup_last_success_timestamp_seconds)
+        labels: { severity: critical }
+        annotations:
+          summary: 'The last scripted backup failed'
+          description: 'journalctl -u cloudmedia-backup.service shows the error.'
+
+      - alert: BackupVerificationStale
+        expr: time() - cloudmedia_backup_verify_last_success_timestamp_seconds > 8 * 86400
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: 'No successful backup restore test for {{ $value | humanizeDuration }}'
+          description: 'Run /opt/cloudmedia/scripts/verify-backup.sh latest and check its output.'

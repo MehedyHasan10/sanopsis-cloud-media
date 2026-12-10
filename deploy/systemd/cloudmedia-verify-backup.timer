@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly CloudMedia backup verification
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00 UTC
+RandomizedDelaySec=30m
+Persistent=true
+Unit=cloudmedia-verify-backup.service
+
+[Install]
+WantedBy=timers.target

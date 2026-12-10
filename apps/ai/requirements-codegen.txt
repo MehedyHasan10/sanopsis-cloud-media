@@ -1,0 +1,4 @@
+# Build-time only: generates the gRPC/protobuf stubs from /proto (never installed in the
+# runtime image). Must match grpcio/protobuf in requirements.txt: the generated code checks
+# `grpcio >= 1.86.0` and the protobuf runtime major/minor at import time.
+grpcio-tools==1.86.0

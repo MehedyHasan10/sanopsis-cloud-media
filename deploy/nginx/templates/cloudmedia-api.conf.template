@@ -1,0 +1,100 @@
+${CM_GENERATED_HEADER}
+#
+# Public REST API: https://${API_HOST}  ->  api on 127.0.0.1:${API_HOST_PORT}
+# Small request bodies everywhere except the upload endpoints, which stream to the API without
+# buffering. NOTE: when this host is proxied by Cloudflare, Cloudflare itself rejects request
+# bodies above its plan limit (100 MB on Free/Pro): large files must use resumable upload
+# sessions whose parts stay below NGINX_UPLOAD_PART_MAX_BODY and the Cloudflare limit.
+
+server {
+    listen 80;
+${CM_LISTEN_80_V6}
+    server_name ${API_HOST};
+    server_tokens off;
+    include ${CM_SNIPPETS}/cloudmedia-cloudflare-realip.conf;
+    access_log ${NGINX_LOG_DIR}/api.access.log cloudmedia_json;
+    error_log ${NGINX_LOG_DIR}/api.error.log warn;
+    include ${CM_SNIPPETS}/cloudmedia-acme.conf;
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl${CM_LISTEN_HTTP2};
+${CM_LISTEN_443_V6}
+${CM_HTTP2_DIRECTIVE}
+    server_name ${API_HOST};
+    server_tokens off;
+
+    ssl_certificate ${CM_SSL_CERT};
+    ssl_certificate_key ${CM_SSL_KEY};
+    include ${CM_SNIPPETS}/cloudmedia-tls.conf;
+${CM_ORIGIN_PULL}
+
+    include ${CM_SNIPPETS}/cloudmedia-cloudflare-realip.conf;
+    include ${CM_SNIPPETS}/cloudmedia-proxy.conf;
+    include ${CM_SNIPPETS}/cloudmedia-security-headers-api.conf;
+    add_header Strict-Transport-Security "${CM_HSTS}" always;
+    include ${CM_SNIPPETS}/cloudmedia-gzip.conf;
+${CM_BROTLI}
+
+    access_log ${NGINX_LOG_DIR}/api.access.log cloudmedia_json;
+    error_log ${NGINX_LOG_DIR}/api.error.log warn;
+
+    # Default body limit (JSON bodies are capped at 2 MB by the API itself).
+    client_max_body_size ${NGINX_API_MAX_BODY};
+    limit_conn cm_conn 128;
+
+    include ${CM_SNIPPETS}/cloudmedia-deny.conf;
+
+    # Prometheus metrics are internal only.
+    location = /metrics {
+        return 404;
+    }
+    location ^~ /metrics/ {
+        return 404;
+    }
+
+    # Resumable upload parts: PUT /api/v1/upload/sessions/:id/parts/:n (raw bytes, streamed).
+    location ~ ^/api/v1/upload/sessions/[^/]+/parts/[0-9]+$ {
+        limit_req zone=cm_upload burst=${NGINX_UPLOAD_BURST} nodelay;
+        client_max_body_size ${NGINX_UPLOAD_PART_MAX_BODY};
+        client_body_timeout 120s;
+        proxy_request_buffering off;
+        proxy_send_timeout 600s;
+        proxy_read_timeout 600s;
+        proxy_pass http://cloudmedia_api;
+    }
+
+    # Single-request uploads and content replacement (multipart/form-data, streamed).
+    location ~ ^/api/v1/(upload|upload/bulk|assets/[^/]+/file)$ {
+        limit_req zone=cm_upload burst=${NGINX_UPLOAD_BURST} nodelay;
+        client_max_body_size ${NGINX_UPLOAD_MAX_BODY};
+        client_body_timeout 300s;
+        proxy_request_buffering off;
+        proxy_send_timeout 3600s;
+        proxy_read_timeout 3600s;
+        proxy_pass http://cloudmedia_api;
+    }
+
+    # Credential endpoints: strict per-IP limit on top of the API's own brute-force protection.
+    location ~ ^/api/v1/auth/(login|register|2fa/verify|forgot-password|reset-password|verify-email) {
+        limit_req zone=cm_auth burst=${NGINX_AUTH_BURST} nodelay;
+        proxy_pass http://cloudmedia_api;
+    }
+
+    # Streamed downloads and exports: no response buffering, long reads.
+    location ~ ^/api/v1/(assets/bulk/download|assets/[^/]+/download|analytics/export) {
+        limit_req zone=cm_api burst=${NGINX_API_BURST} nodelay;
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 900s;
+        proxy_pass http://cloudmedia_api;
+    }
+
+    location / {
+        limit_req zone=cm_api burst=${NGINX_API_BURST} nodelay;
+        proxy_pass http://cloudmedia_api;
+    }
+}

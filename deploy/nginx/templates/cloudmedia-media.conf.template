@@ -1,0 +1,75 @@
+${CM_GENERATED_HEADER}
+#
+# Public media origin: https://${MEDIA_HOST} (+ MEDIA_EXTRA_SERVER_NAMES)  ->  delivery replicas
+# A separate origin from the dashboard/API so user content can never run in their origin.
+# Read-only: GET/HEAD/OPTIONS only. Responses stream unbuffered so Range requests (video
+# seeking, resumable downloads) pass straight through to the delivery service, which owns
+# ETag/Last-Modified/Cache-Control/Content-Range. Cloudflare caches according to Cache-Control.
+
+server {
+    listen 80;
+${CM_LISTEN_80_V6}
+    server_name ${CM_MEDIA_SERVER_NAMES};
+    server_tokens off;
+    include ${CM_SNIPPETS}/cloudmedia-cloudflare-realip.conf;
+    access_log ${NGINX_LOG_DIR}/media.access.log cloudmedia_json;
+    error_log ${NGINX_LOG_DIR}/media.error.log warn;
+    include ${CM_SNIPPETS}/cloudmedia-acme.conf;
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl${CM_LISTEN_HTTP2};
+${CM_LISTEN_443_V6}
+${CM_HTTP2_DIRECTIVE}
+    server_name ${CM_MEDIA_SERVER_NAMES};
+    server_tokens off;
+
+    ssl_certificate ${CM_SSL_CERT};
+    ssl_certificate_key ${CM_SSL_KEY};
+    include ${CM_SNIPPETS}/cloudmedia-tls.conf;
+${CM_ORIGIN_PULL}
+
+    include ${CM_SNIPPETS}/cloudmedia-cloudflare-realip.conf;
+    include ${CM_SNIPPETS}/cloudmedia-proxy.conf;
+    include ${CM_SNIPPETS}/cloudmedia-security-headers-media.conf;
+    add_header Strict-Transport-Security "${CM_HSTS}" always;
+    # Text formats only (SVG, JSON, HLS playlists, captions...); images/video are never gzipped.
+    include ${CM_SNIPPETS}/cloudmedia-gzip.conf;
+${CM_BROTLI}
+
+    access_log ${NGINX_LOG_DIR}/media.access.log cloudmedia_json;
+    error_log ${NGINX_LOG_DIR}/media.error.log warn;
+
+    # No request bodies on a read-only origin.
+    client_max_body_size 64k;
+    limit_conn cm_conn 256;
+
+    if ($request_method !~ ^(GET|HEAD|OPTIONS)$) {
+        return 405;
+    }
+
+    include ${CM_SNIPPETS}/cloudmedia-deny.conf;
+
+    # Prometheus metrics of the delivery process are internal only.
+    location = /metrics {
+        return 404;
+    }
+    location ^~ /metrics/ {
+        return 404;
+    }
+
+    location / {
+        limit_req zone=cm_media burst=${NGINX_MEDIA_BURST} nodelay;
+        proxy_pass http://cloudmedia_delivery;
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        # Idempotent reads may move to the other replica when one is down or overloaded.
+        proxy_next_upstream error timeout http_502 http_503 http_504;
+        proxy_next_upstream_tries 2;
+    }
+}

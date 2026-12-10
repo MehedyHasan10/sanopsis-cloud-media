@@ -1,0 +1,86 @@
+# CloudMedia Prometheus configuration (mounted read-only at /etc/prometheus).
+# Targets are reached over the internal Docker networks; nothing here is exposed publicly.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    platform: cloudmedia
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    # Optional Alertmanager (profile "alerting"); no target is discovered when it is not running.
+    - dns_sd_configs:
+        - names: [alertmanager]
+          type: A
+          port: 9093
+          refresh_interval: 60s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Application processes expose /metrics on their internal ports only.
+  - job_name: cloudmedia-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['api:4000']
+        labels: { service: api }
+
+  - job_name: cloudmedia-delivery
+    metrics_path: /metrics
+    # One target per replica (Docker DNS returns every container of the service).
+    dns_sd_configs:
+      - names: [delivery]
+        type: A
+        port: 4100
+        refresh_interval: 30s
+    relabel_configs:
+      - target_label: service
+        replacement: delivery
+
+  - job_name: cloudmedia-worker
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: [worker-media, worker-general]
+        type: A
+        port: 4200
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  # Host metrics: node-exporter runs in the host network namespace and listens on the docker0
+  # address (NODE_EXPORTER_LISTEN); host.docker.internal resolves to it (extra_hosts).
+  # Keep the port in sync with NODE_EXPORTER_LISTEN.
+  - job_name: node
+    static_configs:
+      - targets: ['host.docker.internal:9100']
+        labels: { service: host }
+
+  - job_name: postgres
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+        labels: { service: postgres }
+
+  - job_name: redis
+    static_configs:
+      - targets: ['redis-exporter:9121']
+        labels: { service: redis }
+
+  # Optional AI service (profile "ai", FastAPI side-car :8000/metrics). DNS discovery yields no
+  # target (and therefore no "down" alert) while the profile is disabled.
+  - job_name: cloudmedia-ai
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: [ai]
+        type: A
+        port: 8000
+        refresh_interval: 60s
+    relabel_configs:
+      - target_label: service
+        replacement: ai

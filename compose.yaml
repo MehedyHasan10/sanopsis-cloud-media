@@ -1,0 +1,179 @@
+# CloudMedia — local development infrastructure.
+#
+#   docker compose up -d                       # infrastructure only; run apps with `npm run dev`
+#   docker compose --profile app up -d --build # full stack in containers
+#   docker compose --profile docs up -d        # + Gotenberg (Office → PDF)
+#   docker compose --profile ai up -d --build  # + Python AI service
+#
+# Every port binds to 127.0.0.1 only. Production uses deploy/compose.prod.yaml.
+name: cloudmedia
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: '10m', max-file: '3' }
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg17
+    environment:
+      POSTGRES_DB: cloudmedia
+      POSTGRES_USER: cloudmedia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports: ['127.0.0.1:${DEV_POSTGRES_PORT:-55432}:5432']
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U cloudmedia -d cloudmedia']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    logging: *logging
+
+  redis:
+    image: redis:8.8-alpine
+    command: [redis-server, --appendonly, 'yes', --maxmemory-policy, noeviction, --requirepass, '${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}']
+    ports: ['127.0.0.1:${DEV_REDIS_PORT:-56379}:6379']
+    volumes: [redis:/data]
+    healthcheck:
+      test: [CMD-SHELL, 'redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    restart: unless-stopped
+    logging: *logging
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.57_large_disk
+    entrypoint: [/bin/sh, /etc/cloudmedia/seaweedfs-entrypoint.sh]
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY in .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}
+      VOLUME_SIZE_LIMIT_MB: ${SEAWEED_VOLUME_SIZE_LIMIT_MB:-1024}
+    ports: ['127.0.0.1:${DEV_S3_PORT:-58333}:8333']
+    volumes:
+      - seaweedfs:/data
+      - ./deploy/seaweedfs/entrypoint.sh:/etc/cloudmedia/seaweedfs-entrypoint.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'wget -q -O /dev/null http://127.0.0.1:8333/healthz || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+    logging: *logging
+
+  clamav:
+    image: clamav/clamav:1.5.5
+    environment:
+      CLAMD_CONF_StreamMaxLength: ${CLAMAV_STREAM_MAX:-2000M}
+      CLAMD_CONF_MaxFileSize: ${CLAMAV_STREAM_MAX:-2000M}
+      CLAMD_CONF_MaxScanSize: ${CLAMAV_STREAM_MAX:-2000M}
+    ports: ['127.0.0.1:${DEV_CLAMAV_PORT:-53310}:3310']
+    volumes: [clamav:/var/lib/clamav]
+    restart: unless-stopped
+    logging: *logging
+
+  mailpit:
+    # Real SMTP server that captures outgoing mail for development (web UI on :58025).
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - '127.0.0.1:${DEV_SMTP_PORT:-51025}:1025'
+      - '127.0.0.1:${DEV_MAIL_UI_PORT:-58025}:8025'
+    restart: unless-stopped
+    logging: *logging
+
+  gotenberg:
+    profiles: [docs, app]
+    image: gotenberg/gotenberg:9.13.0
+    command: [gotenberg, --api-timeout=120s, --chromium-disable-javascript=true, --chromium-deny-list=^file:(?!//\/tmp/).*, --libreoffice-auto-start=true]
+    ports: ['127.0.0.1:${DEV_GOTENBERG_PORT:-53000}:3000']
+    restart: unless-stopped
+    logging: *logging
+
+  ai:
+    profiles: [ai]
+    build: { context: ., dockerfile: apps/ai/Dockerfile }
+    env_file: .env
+    environment:
+      S3_ENDPOINT: http://seaweedfs:8333
+      AI_FEATURES: ${AI_FEATURES:-all}
+      AI_DEVICE: ${AI_DEVICE:-auto}
+      AI_MAX_CONCURRENCY: ${AI_MAX_CONCURRENCY:-2}
+      AI_REQUEST_TIMEOUT_SECONDS: ${AI_REQUEST_TIMEOUT_SECONDS:-120}
+    depends_on:
+      seaweedfs: { condition: service_healthy }
+    stop_grace_period: 30s
+    mem_limit: 8g
+    ports:
+      - '127.0.0.1:${DEV_AI_GRPC_PORT:-50061}:50061'
+      - '127.0.0.1:${DEV_AI_HTTP_PORT:-58000}:8000'
+    volumes: [ai-models:/models]
+    restart: unless-stopped
+    logging: *logging
+
+  # ---- Full application stack (profile "app") --------------------------------------------------
+  api:
+    profiles: [app]
+    build: { context: ., dockerfile: apps/server/Dockerfile }
+    command: [node, dist/main.api.js]
+    env_file: .env
+    environment: &container-env
+      DATABASE_URL: postgresql://cloudmedia:${POSTGRES_PASSWORD}@postgres:5432/cloudmedia
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      S3_ENDPOINT: http://seaweedfs:8333
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: '3310'
+      SMTP_HOST: mailpit
+      SMTP_PORT: '1025'
+      GOTENBERG_URL: http://gotenberg:3000
+      DELIVERY_GRPC_URL: delivery:50051
+      AI_GRPC_URL: ai:50061
+      RUN_MIGRATIONS: 'true'
+    ports: ['127.0.0.1:4000:4000']
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy }
+    restart: unless-stopped
+    logging: *logging
+
+  delivery:
+    profiles: [app]
+    build: { context: ., dockerfile: apps/server/Dockerfile }
+    command: [node, dist/main.delivery.js]
+    env_file: .env
+    environment: *container-env
+    ports: ['127.0.0.1:4100:4100']
+    depends_on:
+      api: { condition: service_started }
+    restart: unless-stopped
+    logging: *logging
+
+  worker:
+    profiles: [app]
+    build: { context: ., dockerfile: apps/server/Dockerfile }
+    command: [node, dist/main.worker.js]
+    env_file: .env
+    environment: *container-env
+    depends_on:
+      api: { condition: service_started }
+    restart: unless-stopped
+    logging: *logging
+
+  web:
+    profiles: [app]
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    env_file: .env
+    ports: ['127.0.0.1:3000:3000']
+    depends_on:
+      api: { condition: service_started }
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  postgres:
+  redis:
+  seaweedfs:
+  clamav:
+  ai-models:

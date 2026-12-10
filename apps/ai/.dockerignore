@@ -1,0 +1,10 @@
+# Used only when apps/ai itself is the build context (e.g. tooling that builds per-directory).
+# The supported build uses the repository root as context; that filter is
+# apps/ai/Dockerfile.dockerignore. Keep both excluding the same local artefacts.
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.venv
+cloudmedia_ai/_proto
+tests

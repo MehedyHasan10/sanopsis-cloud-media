@@ -1,0 +1,22 @@
+{
+  "name": "cloudmedia-example-nextjs",
+  "private": true,
+  "description": "Next.js App Router + CloudMedia: next/image loader, upload-token route handler & server action, client upload widget, signed URLs, webhooks.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cloudmedia/sdk": "file:../../packages/sdk-js",
+    "next": "^16.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "typescript": "~5.9.3"
+  }
+}

@@ -1,0 +1,13 @@
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+pubspec.lock
+# Platform folders are generated locally with `flutter create .` (see README).
+android/
+ios/
+web/
+macos/
+linux/
+windows/

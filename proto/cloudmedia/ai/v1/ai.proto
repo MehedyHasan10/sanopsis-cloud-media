@@ -1,0 +1,99 @@
+syntax = "proto3";
+
+// Internal AI inference service (apps/ai, Python). Called by the worker over the private network.
+// Large media never travels over gRPC: requests carry object-storage references and the AI
+// service reads the bytes from object storage itself.
+package cloudmedia.ai.v1;
+
+service AiService {
+  // Which capabilities are enabled and which models back them.
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+  // Runs any subset of the analysis operations on one image in a single pass.
+  rpc Analyze(AnalyzeRequest) returns (AnalyzeResponse);
+  // Writes a background-removed PNG to object storage and returns its reference.
+  rpc RemoveBackground(RemoveBackgroundRequest) returns (RemoveBackgroundResponse);
+}
+
+message ObjectRef {
+  string bucket = 1;
+  string key = 2;
+  // Optional absolute local path when the filesystem storage driver is used.
+  string local_path = 3;
+}
+
+message GetCapabilitiesRequest {}
+
+message Capability {
+  string name = 1;      // tag, caption, ocr, detect, moderate, embed, quality, remove_background, smart_crop
+  bool enabled = 2;
+  string model = 3;
+  string device = 4;    // cpu | cuda
+}
+
+message GetCapabilitiesResponse {
+  repeated Capability capabilities = 1;
+  string version = 2;
+}
+
+message AnalyzeRequest {
+  ObjectRef image = 1;
+  // tag, caption, ocr, detect, moderate, embed, quality, smart_crop
+  repeated string operations = 2;
+  // Optional candidate labels for zero-shot tagging/classification.
+  repeated string candidate_labels = 3;
+  int32 max_tags = 4;
+}
+
+message Label {
+  string name = 1;
+  float score = 2;
+}
+
+message BoundingBox {
+  string label = 1;
+  float score = 2;
+  // Pixel coordinates in the source image.
+  int32 x = 3;
+  int32 y = 4;
+  int32 width = 5;
+  int32 height = 6;
+}
+
+message Moderation {
+  bool flagged = 1;
+  repeated Label labels = 2;
+}
+
+message Quality {
+  float score = 1;        // 0..1 overall
+  float sharpness = 2;    // variance of Laplacian, normalised
+  float brightness = 3;   // 0..1
+  float contrast = 4;     // 0..1
+  float noise = 5;        // 0..1 (higher = noisier)
+  repeated string issues = 6;
+}
+
+message AnalyzeResponse {
+  repeated Label tags = 1;
+  string caption = 2;
+  string ocr_text = 3;
+  repeated BoundingBox objects = 4;
+  Moderation moderation = 5;
+  repeated float embedding = 6;   // 512-d, L2-normalised
+  Quality quality = 7;
+  BoundingBox smart_crop = 8;     // suggested focal region
+  string perceptual_hash = 9;     // 64-bit pHash as 16 hex chars
+  map<string, string> errors = 10; // operation -> error message for partial failures
+}
+
+message RemoveBackgroundRequest {
+  ObjectRef image = 1;
+  ObjectRef output = 2;
+}
+
+message RemoveBackgroundResponse {
+  ObjectRef output = 1;
+  int64 size = 2;
+  int32 width = 3;
+  int32 height = 4;
+}

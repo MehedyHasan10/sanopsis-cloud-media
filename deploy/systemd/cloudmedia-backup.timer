@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily CloudMedia backup
+
+[Timer]
+# 02:30 UTC daily; runs at the next boot if the machine was off (Persistent).
+OnCalendar=*-*-* 02:30:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+Unit=cloudmedia-backup.service
+
+[Install]
+WantedBy=timers.target

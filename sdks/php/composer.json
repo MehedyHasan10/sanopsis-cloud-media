@@ -1,0 +1,43 @@
+{
+    "name": "cloudmedia/cloudmedia-php",
+    "description": "Official PHP SDK for CloudMedia: uploads (including resumable sessions), delivery URLs, transformations, signed URLs, upload tokens and webhook verification.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "cloudmedia",
+        "media",
+        "images",
+        "video",
+        "upload",
+        "cdn",
+        "transformations",
+        "dam",
+        "sdk"
+    ],
+    "require": {
+        "php": ">=8.1",
+        "ext-curl": "*",
+        "ext-hash": "*",
+        "ext-json": "*"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "CloudMedia\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "CloudMedia\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable"
+}

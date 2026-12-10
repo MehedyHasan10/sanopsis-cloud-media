@@ -1,0 +1,15 @@
+[Unit]
+Description=CloudMedia backup verification (restore into a throwaway PostgreSQL)
+Documentation=file:///opt/cloudmedia/scripts/verify-backup.sh
+Wants=docker.service
+After=docker.service cloudmedia-backup.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cloudmedia/scripts/verify-backup.sh latest
+WorkingDirectory=/opt/cloudmedia
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=6h
+PrivateTmp=true
+NoNewPrivileges=true

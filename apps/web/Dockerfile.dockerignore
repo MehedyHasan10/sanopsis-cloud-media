@@ -1,0 +1,48 @@
+# Build-context rules for apps/web/Dockerfile (context = repository root). BuildKit uses this
+# file instead of the root .dockerignore when building this Dockerfile.
+# The image only needs: root manifests + lockfile, packages/shared, apps/web and the other
+# workspaces' package.json (lockfile validation).
+
+.git
+.github
+.vscode
+.idea
+docs
+examples
+sdks
+scripts
+README.md
+deploy
+proto
+apps/ai
+apps/server/*
+!apps/server/package.json
+packages/sdk-js/*
+!packages/sdk-js/package.json
+
+# Dependencies and build output (rebuilt inside the image)
+**/node_modules
+**/dist
+**/.next
+**/coverage
+**/*.tsbuildinfo
+**/.cache
+**/next-env.d.ts.bak
+
+# Tests / reports / local state
+**/playwright-report
+**/test-results
+**/playwright/.auth
+storage
+backups
+.backups
+**/*.log
+
+# Secrets: never send them to the daemon
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12

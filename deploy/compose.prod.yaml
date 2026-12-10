@@ -1,0 +1,695 @@
+# =================================================================================================
+# CloudMedia — production stack (single Ubuntu 24.04 host, Docker Engine + Compose v2.24+).
+#
+# Installed by deploy/scripts/install.sh into /opt/cloudmedia (this file sits next to .env.prod):
+#
+#   cd /opt/cloudmedia
+#   docker compose --env-file .env.prod -f compose.prod.yaml pull
+#   docker compose --env-file .env.prod -f compose.prod.yaml up -d --no-build
+#
+# Profiles (set COMPOSE_PROFILES in .env.prod; default "docs,monitoring"):
+#   docs        Gotenberg (Office -> PDF). Remove it and set GOTENBERG_URL= to disable.
+#   monitoring  Prometheus, Grafana, node/postgres/redis exporters.
+#   alerting    Alertmanager (configure deploy/alertmanager/alertmanager.yml first).
+#   ai          Python AI service (also set AI_ENABLED=true).
+#   tools       One-off helpers used by scripts (rclone for backups); never started by `up`.
+#
+# Network exposure: only Nginx on the host is public. api / delivery / web / grafana / prometheus
+# publish on 127.0.0.1 only; PostgreSQL, Redis, SeaweedFS (S3, filer, master, volume, admin),
+# ClamAV, Gotenberg, gRPC (50051/50061) and the exporters are never published. node-exporter
+# uses the host network namespace (for host network stats) but listens on the docker0 bridge
+# address only (NODE_EXPORTER_LISTEN), never on a public interface.
+#
+# -------------------------------------------------------------------------------------------------
+# Resource sizing. Defaults target 32 GB RAM / 8 vCPU and leave ~5 GB for the OS, the host Nginx,
+# page cache and the applications already running on the server. Memory limits add up to ~27 GB
+# (without the optional AI service); CPU limits are ceilings and may oversubscribe the cores.
+# Detect the host first and scale the *_CPUS / *_MEM_LIMIT variables in .env.prod:
+#
+#   N=$(nproc); M=$(free -g | awk '/^Mem:/{print $2}'); df -h "${DATA_ROOT:-/srv/cloudmedia}"
+#
+#   service          CPUs (rule of thumb)        memory (32 GB host)   notes
+#   postgres         N/2                         6g    (≈ M/5)         PG_SHARED_BUFFERS ≈ 1/4 of limit
+#   worker-media     N/2                         4g    (≈ M/8)         ffmpeg; 1 transcode ≈ 1–2 GB
+#   worker-general   N*3/8                       2g                    images, scan, webhooks, email
+#   delivery (xR)    N/4 each                    1.5g each             Sharp; R = DELIVERY_REPLICAS
+#   api              N/4                         1.5g                  uploads stream to disk
+#   clamav           2                           3g                    signature DB ≈ 1.5 GB in RAM
+#   everything else  see the *_CPUS defaults below
+#
+# The processes size their own concurrency from the cgroup limits they get (TRANSFORM_CONCURRENCY
+# and queue concurrency "auto" read /sys/fs/cgroup/cpu.max and memory.max), so raising a
+# container's CPU limit raises its parallelism; set explicit numbers in .env.prod to override.
+# =================================================================================================
+name: cloudmedia
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '${LOG_MAX_SIZE:-20m}'
+    max-file: '${LOG_MAX_FILE:-5}'
+    compress: 'true'
+
+x-hardening: &hardening
+  security_opt: ['no-new-privileges:true']
+  cap_drop: [ALL]
+
+# Shared settings of the three server processes (one image, the command selects the process).
+x-server: &server
+  image: ${REGISTRY:-ghcr.io/OWNER}/cloudmedia-server:${IMAGE_TAG:-latest}
+  env_file: ['${CLOUDMEDIA_ENV_FILE:-.env.prod}']
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ['/tmp:size=512m,mode=1777']
+  <<: *hardening
+  logging: *logging
+  networks: [backend, data]
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    seaweedfs: { condition: service_healthy }
+
+# Values tied to this compose topology; they override whatever .env.prod says.
+x-server-env: &server-env
+  NODE_ENV: production
+  API_PORT: '4000'
+  DELIVERY_PORT: '4100'
+  WORKER_METRICS_PORT: '4200'
+  DELIVERY_GRPC_PORT: '50051'
+  DATABASE_URL: postgresql://cloudmedia:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}@postgres:5432/cloudmedia
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.prod}@redis:6379
+  STORAGE_MONITOR_PATH: /storage-monitor
+  TEMP_DIR: /var/lib/cloudmedia/tmp
+  BACKUP_DIR: /var/lib/cloudmedia/backups
+
+services:
+  # ---------------------------------------------------------------------------------------------
+  # Datastores (internal "data" network only: no published ports, no Internet egress)
+  # ---------------------------------------------------------------------------------------------
+  postgres:
+    image: ${POSTGRES_IMAGE:-pgvector/pgvector:1.0.0-pg17}
+    command:
+      - postgres
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-200}
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-1536MB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-4GB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-512MB}
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - min_wal_size=1GB
+      - -c
+      - max_wal_size=${PG_MAX_WAL_SIZE:-4GB}
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - max_worker_processes=${PG_MAX_WORKER_PROCESSES:-8}
+      - -c
+      - max_parallel_workers=${PG_MAX_PARALLEL_WORKERS:-4}
+      - -c
+      - max_parallel_workers_per_gather=${PG_MAX_PARALLEL_WORKERS_PER_GATHER:-2}
+      - -c
+      - max_parallel_maintenance_workers=2
+      - -c
+      - huge_pages=try
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=top
+      - -c
+      - log_min_duration_statement=${PG_LOG_MIN_DURATION_MS:-1000}
+      - -c
+      - log_checkpoints=on
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_temp_files=64MB
+      - -c
+      - idle_in_transaction_session_timeout=10min
+    environment:
+      POSTGRES_DB: cloudmedia
+      POSTGRES_USER: cloudmedia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - ${DATA_ROOT:-/srv/cloudmedia}/postgres:/var/lib/postgresql/data
+    shm_size: 1g
+    stop_grace_period: 2m
+    read_only: true
+    tmpfs: ['/var/run/postgresql:size=16m', '/tmp:size=256m,mode=1777']
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    # The official entrypoint starts as root, fixes ownership, then drops to uid 999 via gosu.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U cloudmedia -d cloudmedia -h 127.0.0.1']
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    deploy:
+      resources:
+        limits: { cpus: '${POSTGRES_CPUS:-4}', memory: '${POSTGRES_MEM_LIMIT:-6g}' }
+    networks: [data]
+    restart: unless-stopped
+    logging: *logging
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:8.8-alpine}
+    # The password is read from the environment by the shell so it never appears in the compose
+    # model or `docker inspect` Cmd. noeviction: BullMQ must never lose keys silently.
+    command:
+      - sh
+      - -c
+      - >-
+        exec docker-entrypoint.sh redis-server
+        --appendonly yes --appendfsync everysec
+        --maxmemory "$${REDIS_MAXMEMORY}" --maxmemory-policy noeviction
+        --requirepass "$${REDIS_PASSWORD}"
+        --tcp-keepalive 60 --timeout 0
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.prod}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-1536mb}
+    volumes:
+      - ${DATA_ROOT:-/srv/cloudmedia}/redis:/data
+    read_only: true
+    tmpfs: ['/tmp:size=16m,mode=1777']
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    healthcheck:
+      test: [CMD-SHELL, 'redis-cli -h 127.0.0.1 ping | grep -q PONG']
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: { cpus: '${REDIS_CPUS:-1}', memory: '${REDIS_MEM_LIMIT:-2g}' }
+    networks: [data]
+    restart: unless-stopped
+    logging: *logging
+
+  seaweedfs:
+    image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.57_large_disk}
+    entrypoint: [/bin/sh, /etc/cloudmedia/seaweedfs-entrypoint.sh]
+    # Runs directly as the image's unprivileged "seaweed" user; install.sh chowns the data dir.
+    user: '1000:1000'
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env.prod}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env.prod}
+      # 4 GiB volumes: ~100 volumes for ~400 GB of objects; vacuum needs one volume of free space.
+      VOLUME_SIZE_LIMIT_MB: ${SEAWEED_VOLUME_SIZE_LIMIT_MB:-4096}
+    volumes:
+      # Host bind mount so disk usage is visible to node-exporter and to the storage monitor.
+      - ${DATA_ROOT:-/srv/cloudmedia}/seaweedfs:/data
+      - ./seaweedfs/entrypoint.sh:/etc/cloudmedia/seaweedfs-entrypoint.sh:ro
+    read_only: true
+    tmpfs: ['/tmp:size=512m,mode=1777']
+    <<: *hardening
+    healthcheck:
+      test: [CMD-SHELL, 'wget -q -O /dev/null http://127.0.0.1:8333/healthz || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    stop_grace_period: 1m
+    deploy:
+      resources:
+        limits: { cpus: '${SEAWEEDFS_CPUS:-2}', memory: '${SEAWEEDFS_MEM_LIMIT:-2g}' }
+    networks: [data]
+    restart: unless-stopped
+    logging: *logging
+
+  clamav:
+    image: ${CLAMAV_IMAGE:-clamav/clamav:1.5.5}
+    environment:
+      CLAMD_CONF_StreamMaxLength: ${CLAMAV_STREAM_MAX:-2000M}
+      CLAMD_CONF_MaxFileSize: ${CLAMAV_STREAM_MAX:-2000M}
+      CLAMD_CONF_MaxScanSize: ${CLAMAV_STREAM_MAX:-2000M}
+      CLAMD_CONF_MaxThreads: '${CLAMAV_MAX_THREADS:-4}'
+      CLAMD_STARTUP_TIMEOUT: '1800'
+    volumes:
+      - clamav-db:/var/lib/clamav
+    # Not read-only: /init rewrites /etc/clamav/clamd.conf from CLAMD_CONF_* and drops to the
+    # clamav user itself, which needs the capabilities below.
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    healthcheck:
+      test: [CMD-SHELL, clamdcheck.sh]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 15m
+    deploy:
+      resources:
+        limits: { cpus: '${CLAMAV_CPUS:-2}', memory: '${CLAMAV_MEM_LIMIT:-3g}' }
+    # Needs Internet egress for freshclam signature updates.
+    networks: [backend]
+    restart: unless-stopped
+    logging: *logging
+
+  gotenberg:
+    profiles: [docs]
+    image: ${GOTENBERG_IMAGE:-gotenberg/gotenberg:9.13.0}
+    command:
+      - gotenberg
+      - --api-timeout=120s
+      - --chromium-disable-javascript=true
+      - --chromium-deny-list=^file:(?!//\/tmp/).*
+      - --libreoffice-auto-start=true
+    <<: *hardening
+    healthcheck:
+      test: [CMD-SHELL, 'curl -fsS http://127.0.0.1:3000/health >/dev/null || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: { cpus: '${GOTENBERG_CPUS:-2}', memory: '${GOTENBERG_MEM_LIMIT:-1536m}' }
+    # Internal network only: converted documents cannot make the converter reach the Internet.
+    networks: [data]
+    restart: unless-stopped
+    logging: *logging
+
+  # ---------------------------------------------------------------------------------------------
+  # Application
+  # ---------------------------------------------------------------------------------------------
+  api:
+    <<: *server
+    build:
+      context: ..
+      dockerfile: apps/server/Dockerfile
+      args:
+        VERSION: ${IMAGE_TAG:-latest}
+    command: [node, dist/main.api.js]
+    environment:
+      <<: *server-env
+      CM_PROCESS: api
+      RUN_MIGRATIONS: '${RUN_MIGRATIONS:-true}'
+    ports: ['127.0.0.1:${API_HOST_PORT:-4000}:4000']
+    volumes:
+      - ${DATA_ROOT:-/srv/cloudmedia}/seaweedfs:/storage-monitor:ro
+      - ${DATA_ROOT:-/srv/cloudmedia}/tmp/api:/var/lib/cloudmedia/tmp
+      - ${DATA_ROOT:-/srv/cloudmedia}/backups/app:/var/lib/cloudmedia/backups
+    healthcheck:
+      test: [CMD, node, /usr/local/lib/cloudmedia/healthcheck.cjs]
+      interval: 15s
+      timeout: 6s
+      retries: 4
+      start_period: 180s
+      start_interval: 5s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: { cpus: '${API_CPUS:-2}', memory: '${API_MEM_LIMIT:-1536m}' }
+
+  delivery:
+    <<: *server
+    command: [node, dist/main.delivery.js]
+    environment:
+      <<: *server-env
+      CM_PROCESS: delivery
+    # One loopback port per replica; deploy/nginx renders an upstream entry for each port.
+    ports: ['127.0.0.1:${DELIVERY_HOST_PORT_RANGE:-4100-4101}:4100']
+    # Disk-backed temp dir (PDF pages, ffmpeg frames); replicas share it via unique mkdtemp names.
+    volumes:
+      - ${DATA_ROOT:-/srv/cloudmedia}/seaweedfs:/storage-monitor:ro
+      - ${DATA_ROOT:-/srv/cloudmedia}/tmp/delivery:/var/lib/cloudmedia/tmp
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy }
+      api: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, node, /usr/local/lib/cloudmedia/healthcheck.cjs]
+      interval: 15s
+      timeout: 6s
+      retries: 4
+      start_period: 60s
+      start_interval: 5s
+    stop_grace_period: 30s
+    deploy:
+      replicas: ${DELIVERY_REPLICAS:-2}
+      resources:
+        limits: { cpus: '${DELIVERY_CPUS:-2}', memory: '${DELIVERY_MEM_LIMIT:-1536m}' }
+
+  worker-media:
+    <<: *server
+    command: [node, dist/main.worker.js]
+    environment:
+      <<: *server-env
+      CM_PROCESS: worker
+      WORKER_QUEUES: ${WORKER_MEDIA_QUEUES:-video,document}
+    volumes:
+      - ${DATA_ROOT:-/srv/cloudmedia}/seaweedfs:/storage-monitor:ro
+      - ${DATA_ROOT:-/srv/cloudmedia}/tmp/worker-media:/var/lib/cloudmedia/tmp
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy }
+      api: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, node, /usr/local/lib/cloudmedia/healthcheck.cjs]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+    # Let running transcodes finish or checkpoint before SIGKILL.
+    stop_grace_period: 5m
+    deploy:
+      resources:
+        limits: { cpus: '${WORKER_MEDIA_CPUS:-4}', memory: '${WORKER_MEDIA_MEM_LIMIT:-4g}' }
+
+  worker-general:
+    <<: *server
+    command: [node, dist/main.worker.js]
+    environment:
+      <<: *server-env
+      CM_PROCESS: worker
+      WORKER_QUEUES: ${WORKER_GENERAL_QUEUES:-scan,image,audio,ai,webhook,email,maintenance,export}
+    volumes:
+      - ${DATA_ROOT:-/srv/cloudmedia}/seaweedfs:/storage-monitor:ro
+      - ${DATA_ROOT:-/srv/cloudmedia}/tmp/worker-general:/var/lib/cloudmedia/tmp
+      - ${DATA_ROOT:-/srv/cloudmedia}/backups/app:/var/lib/cloudmedia/backups
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy }
+      api: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, node, /usr/local/lib/cloudmedia/healthcheck.cjs]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+    stop_grace_period: 2m
+    deploy:
+      resources:
+        limits: { cpus: '${WORKER_GENERAL_CPUS:-3}', memory: '${WORKER_GENERAL_MEM_LIMIT:-2g}' }
+
+  web:
+    image: ${REGISTRY:-ghcr.io/OWNER}/cloudmedia-web:${IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+      args:
+        VERSION: ${IMAGE_TAG:-latest}
+    # Only what the web server needs (no database, storage or signing secrets).
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      HOSTNAME: 0.0.0.0
+      APP_NAME: ${APP_NAME:-CloudMedia}
+      WEB_URL: https://${WEB_HOST:?set WEB_HOST in .env.prod}
+      API_URL: https://${API_HOST:?set API_HOST in .env.prod}
+      MEDIA_URL: https://${MEDIA_HOST:?set MEDIA_HOST in .env.prod}
+      ADMIN_HOST: ${ADMIN_HOST:-}
+      DOCS_HOST: ${DOCS_HOST:-}
+      STATUS_HOST: ${STATUS_HOST:-}
+      # Server-side calls from the web container go straight to the api container.
+      API_INTERNAL_URL: http://api:4000
+    ports: ['127.0.0.1:${WEB_HOST_PORT:-3000}:3000']
+    init: true
+    read_only: true
+    tmpfs: ['/tmp:size=128m,mode=1777', '/app/apps/web/.next/cache:size=512m,mode=1777']
+    <<: *hardening
+    depends_on:
+      api: { condition: service_started }
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/',{redirect:'manual'}).then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+      start_interval: 5s
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: '${WEB_CPUS:-1}', memory: '${WEB_MEM_LIMIT:-768m}' }
+    networks: [backend]
+    restart: unless-stopped
+    logging: *logging
+
+  ai:
+    profiles: [ai]
+    image: ${REGISTRY:-ghcr.io/OWNER}/cloudmedia-ai:${IMAGE_TAG:-latest}
+    # Context = repository root (the gRPC stubs are generated from /proto at build time).
+    build:
+      context: ..
+      dockerfile: apps/ai/Dockerfile
+    env_file: ['${CLOUDMEDIA_ENV_FILE:-.env.prod}']
+    environment:
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://seaweedfs:8333}
+    # Models are downloaded once into ${DATA_ROOT}/ai-models (uid 10001, created by install.sh).
+    volumes:
+      - ${DATA_ROOT:-/srv/cloudmedia}/ai-models:/models
+    # Not read-only: ML libraries write caches outside /models and /tmp.
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    depends_on:
+      seaweedfs: { condition: service_healthy }
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: { cpus: '${AI_CPUS:-4}', memory: '${AI_MEM_LIMIT:-6g}' }
+    # backend: model downloads on first start; data: object storage.
+    networks: [backend, data]
+    restart: unless-stopped
+    logging: *logging
+
+  # ---------------------------------------------------------------------------------------------
+  # Monitoring (profile "monitoring")
+  # ---------------------------------------------------------------------------------------------
+  prometheus:
+    profiles: [monitoring]
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.16.0}
+    user: '65534:65534'
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-30d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-10GB}
+      - --web.listen-address=:9090
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - ${DATA_ROOT:-/srv/cloudmedia}/prometheus:/prometheus
+    # node-exporter listens on the docker0 address; host-gateway resolves to it.
+    extra_hosts: ['host.docker.internal:host-gateway']
+    ports: ['127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090']
+    read_only: true
+    <<: *hardening
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:9090/-/ready']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits: { cpus: '${PROMETHEUS_CPUS:-1}', memory: '${PROMETHEUS_MEM_LIMIT:-1g}' }
+    networks: [backend, monitoring]
+    restart: unless-stopped
+    logging: *logging
+
+  grafana:
+    profiles: [monitoring]
+    image: ${GRAFANA_IMAGE:-grafana/grafana:13.3.3}
+    user: '472:0'
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env.prod}
+      GF_SECURITY_DISABLE_GRAVATAR: 'true'
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_NEWS_NEWS_FEED_ENABLED: 'false'
+      # Served under /grafana/ both through an SSH tunnel and the optional admin-host location.
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3001/grafana/}
+      GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+    volumes:
+      - ${DATA_ROOT:-/srv/cloudmedia}/grafana:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+    ports: ['127.0.0.1:${GRAFANA_HOST_PORT:-3001}:3000']
+    read_only: true
+    tmpfs: ['/tmp:size=64m,mode=1777']
+    <<: *hardening
+    depends_on:
+      prometheus: { condition: service_started }
+    healthcheck:
+      test: [CMD-SHELL, 'wget -q -O /dev/null http://127.0.0.1:3000/grafana/api/health || exit 1']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: { cpus: '${GRAFANA_CPUS:-0.5}', memory: '${GRAFANA_MEM_LIMIT:-384m}' }
+    networks: [monitoring]
+    restart: unless-stopped
+    logging: *logging
+
+  node-exporter:
+    profiles: [monitoring]
+    image: ${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.13.1}
+    # Host network + PID namespaces give real host CPU/memory/disk/network figures. The listener
+    # is bound to the docker0 address only (not 0.0.0.0) so it is not reachable from outside.
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=${NODE_EXPORTER_LISTEN:-172.17.0.1:9100}
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+|var/lib/containerd/.+|snap/.+)($$|/)
+      - --collector.textfile.directory=/host${DATA_ROOT:-/srv/cloudmedia}/metrics
+    volumes:
+      - /:/host:ro,rslave
+    read_only: true
+    <<: *hardening
+    deploy:
+      resources:
+        limits: { cpus: '0.25', memory: 128m }
+    restart: unless-stopped
+    logging: *logging
+
+  postgres-exporter:
+    profiles: [monitoring]
+    image: ${POSTGRES_EXPORTER_IMAGE:-prometheuscommunity/postgres-exporter:v0.21.1}
+    environment:
+      DATA_SOURCE_URI: postgres:5432/cloudmedia?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_EXPORTER_USER:-cloudmedia}
+      DATA_SOURCE_PASS: ${POSTGRES_EXPORTER_PASSWORD:-${POSTGRES_PASSWORD}}
+    read_only: true
+    <<: *hardening
+    depends_on:
+      postgres: { condition: service_healthy }
+    deploy:
+      resources:
+        limits: { cpus: '0.25', memory: 128m }
+    networks: [data, monitoring]
+    restart: unless-stopped
+    logging: *logging
+
+  redis-exporter:
+    profiles: [monitoring]
+    image: ${REDIS_EXPORTER_IMAGE:-oliver006/redis_exporter:v1.99.0}
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # BullMQ queue backlog without any SCAN: LLEN/ZCARD of the known queue keys (prefix "cm").
+      REDIS_EXPORTER_CHECK_SINGLE_KEYS: >-
+        cm:scan:wait,cm:scan:prioritized,cm:scan:active,cm:scan:delayed,cm:scan:failed,
+        cm:image:wait,cm:image:prioritized,cm:image:active,cm:image:delayed,cm:image:failed,
+        cm:video:wait,cm:video:prioritized,cm:video:active,cm:video:delayed,cm:video:failed,
+        cm:audio:wait,cm:audio:prioritized,cm:audio:active,cm:audio:delayed,cm:audio:failed,
+        cm:document:wait,cm:document:prioritized,cm:document:active,cm:document:delayed,cm:document:failed,
+        cm:ai:wait,cm:ai:prioritized,cm:ai:active,cm:ai:delayed,cm:ai:failed,
+        cm:webhook:wait,cm:webhook:prioritized,cm:webhook:active,cm:webhook:delayed,cm:webhook:failed,
+        cm:email:wait,cm:email:prioritized,cm:email:active,cm:email:delayed,cm:email:failed,
+        cm:maintenance:wait,cm:maintenance:prioritized,cm:maintenance:active,cm:maintenance:delayed,cm:maintenance:failed,
+        cm:export:wait,cm:export:prioritized,cm:export:active,cm:export:delayed,cm:export:failed
+    read_only: true
+    <<: *hardening
+    depends_on:
+      redis: { condition: service_healthy }
+    deploy:
+      resources:
+        limits: { cpus: '0.25', memory: 128m }
+    networks: [data, monitoring]
+    restart: unless-stopped
+    logging: *logging
+
+  alertmanager:
+    profiles: [alerting]
+    image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.35.1}
+    user: '65534:65534'
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    read_only: true
+    <<: *hardening
+    deploy:
+      resources:
+        limits: { cpus: '0.25', memory: 128m }
+    networks: [backend, monitoring]
+    restart: unless-stopped
+    logging: *logging
+
+  # ---------------------------------------------------------------------------------------------
+  # Tools (profile "tools"): started on demand by deploy/scripts/backup.sh / restore.sh
+  #   docker compose --env-file .env.prod -f compose.prod.yaml --profile tools run --rm rclone ...
+  # ---------------------------------------------------------------------------------------------
+  rclone:
+    profiles: [tools]
+    image: ${RCLONE_IMAGE:-rclone/rclone:1.76.0}
+    environment:
+      # Source remote "cm:" = the SeaweedFS bucket, configured entirely from the environment.
+      RCLONE_CONFIG_CM_TYPE: s3
+      RCLONE_CONFIG_CM_PROVIDER: SeaweedFS
+      RCLONE_CONFIG_CM_ENDPOINT: http://seaweedfs:8333
+      RCLONE_CONFIG_CM_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      RCLONE_CONFIG_CM_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      RCLONE_CONFIG_CM_REGION: ${S3_REGION:-us-east-1}
+      RCLONE_CONFIG_CM_FORCE_PATH_STYLE: 'true'
+      # Destination remote "dst:" for BACKUP_TARGET=s3 (reuses the BACKUP_S3_* settings).
+      RCLONE_CONFIG_DST_TYPE: s3
+      RCLONE_CONFIG_DST_PROVIDER: ${BACKUP_S3_PROVIDER:-Other}
+      RCLONE_CONFIG_DST_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      RCLONE_CONFIG_DST_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      RCLONE_CONFIG_DST_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY:-}
+      RCLONE_CONFIG_DST_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_KEY:-}
+      # Destination remote "sftp:" for BACKUP_TARGET=sftp.
+      RCLONE_CONFIG_SFTP_TYPE: sftp
+      RCLONE_CONFIG_SFTP_HOST: ${BACKUP_SFTP_HOST:-}
+      RCLONE_CONFIG_SFTP_PORT: '${BACKUP_SFTP_PORT:-22}'
+      RCLONE_CONFIG_SFTP_USER: ${BACKUP_SFTP_USER:-}
+      RCLONE_CONFIG_SFTP_KEY_FILE: /config/sftp_key
+      RCLONE_CONFIG_SFTP_KNOWN_HOSTS_FILE: /config/known_hosts
+      # Any other remote: put an rclone.conf in ./rclone/ and set BACKUP_TARGET=rclone.
+      RCLONE_CONFIG: /config/rclone.conf
+    volumes:
+      - ./rclone:/config:ro
+      - ${BACKUP_ROOT:-/srv/cloudmedia/backups}:/backups
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    networks: [backend, data]
+    logging: *logging
+
+networks:
+  # Egress-capable bridge for processes that need the Internet (webhooks, SMTP, Cloudflare API,
+  # freshclam, model downloads) and for loopback port publishing.
+  backend:
+    driver: bridge
+  # Datastores: internal network, no route to the Internet.
+  data:
+    driver: bridge
+    internal: true
+  monitoring:
+    driver: bridge
+
+volumes:
+  clamav-db:
+  alertmanager-data:

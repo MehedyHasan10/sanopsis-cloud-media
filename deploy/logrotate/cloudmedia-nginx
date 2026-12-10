@@ -1,0 +1,24 @@
+# Log rotation for the CloudMedia Nginx access/error logs (NGINX_LOG_DIR, default
+# /var/log/nginx/cloudmedia). Installed by deploy/scripts/install.sh as
+# /etc/logrotate.d/cloudmedia-nginx; it only matches CloudMedia's own files.
+# Container logs are rotated by Docker (json-file max-size/max-file in compose.prod.yaml).
+/var/log/nginx/cloudmedia/*.log {
+    daily
+    rotate 30
+    maxsize 500M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    dateext
+    dateformat -%Y%m%d-%s
+    create 0640 www-data adm
+    su root adm
+    sharedscripts
+    postrotate
+        # Same signal Ubuntu's own nginx logrotate uses: reopen log files, no reload.
+        if [ -s /run/nginx.pid ]; then
+            kill -USR1 "$(cat /run/nginx.pid)"
+        fi
+    endscript
+}

@@ -1,0 +1,47 @@
+{% load cloudmedia %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Products</title>
+  <style>
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+    img { width: 100%; height: auto; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Products</h1>
+  <p><a href="{% url 'catalog:create' %}">Add a product</a></p>
+
+  <div class="grid">
+    {% for product in products %}
+      <figure>
+        {# Responsive <img> with src/srcset/sizes, 4:3 smart crop, WebP #}
+        {% cloudmedia_image product.photo alt=product.name width=400 height=300 crop="fill" aspect_ratio="4:3" gravity="auto" format="webp" %}
+
+        <figcaption>
+          {{ product.name }}
+          {# Plain transformation URLs #}
+          · <a href="{% cloudmedia_url product.photo width=1600 quality='auto' %}">large</a>
+          · <a href="{% cloudmedia_url product.photo download=True %}">download original</a>
+          {% if product.spec_sheet %}
+            {# PRIVATE storage: .url is a signed URL that expires in 15 minutes #}
+            · <a href="{{ product.spec_sheet.url }}">spec sheet</a>
+          {% endif %}
+        </figcaption>
+
+        {# Filter form with a raw transformation string #}
+        <img src="{{ product.photo|cloudmedia:'w_96,h_96,c_thumb,g_auto,r_max' }}" alt="" width="48" height="48" loading="lazy">
+
+        {# Hand-written srcset #}
+        <img alt="" loading="lazy"
+             src="{% cloudmedia_url product.photo width=640 effect='grayscale' %}"
+             srcset="{% cloudmedia_srcset product.photo widths='320,640,960' effect='grayscale' %}"
+             sizes="(max-width: 600px) 100vw, 320px">
+      </figure>
+    {% empty %}
+      <p>No products yet.</p>
+    {% endfor %}
+  </div>
+</body>
+</html>

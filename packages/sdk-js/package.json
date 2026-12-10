@@ -1,0 +1,50 @@
+{
+  "name": "@cloudmedia/sdk",
+  "version": "1.0.0",
+  "description": "Official JavaScript / TypeScript SDK for CloudMedia (Node.js, browsers, React, Next.js)",
+  "license": "MIT",
+  "main": "dist/cjs/index.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js"
+    },
+    "./react": {
+      "types": "./dist/types/react.d.ts",
+      "import": "./dist/esm/react.js",
+      "require": "./dist/cjs/react.js"
+    },
+    "./next": {
+      "types": "./dist/types/next.d.ts",
+      "import": "./dist/esm/next.js",
+      "require": "./dist/cjs/next.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && tsc -p tsconfig.types.json && node scripts/mark-esm.mjs",
+    "typecheck": "tsc -p tsconfig.types.json --noEmit",
+    "test": "node --test test/*.test.cjs"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@cloudmedia/shared": "*",
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.1.0",
+    "typescript": "~5.9.3"
+  }
+}

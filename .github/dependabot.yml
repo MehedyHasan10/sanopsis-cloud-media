@@ -1,0 +1,47 @@
+version: 2
+updates:
+  # npm workspaces (root lockfile covers packages/shared, packages/sdk-js, apps/server, apps/web)
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    groups:
+      nestjs:
+        patterns: ['@nestjs/*']
+      prisma:
+        patterns: ['prisma', '@prisma/*']
+      aws-sdk:
+        patterns: ['@aws-sdk/*']
+      next-react:
+        patterns: ['next', 'react', 'react-dom', 'eslint-config-next', '@types/react*']
+      lint-test:
+        patterns: ['eslint*', '@eslint/*', 'typescript-eslint', 'jest', 'ts-jest', '@types/jest', '@playwright/test', 'prettier']
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  # Base images of the application Dockerfiles
+  - package-ecosystem: docker
+    directories: [/apps/server, /apps/web, /apps/ai]
+    schedule:
+      interval: weekly
+
+  # Images pinned in the compose files (postgres, redis, seaweedfs, clamav, prometheus, ...)
+  - package-ecosystem: docker-compose
+    directories: [/, /deploy]
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: pip
+    directory: /apps/ai
+    schedule:
+      interval: weekly

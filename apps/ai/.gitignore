@@ -1,0 +1,7 @@
+# Generated at build/test time by scripts/gen_proto.py
+cloudmedia_ai/_proto/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.ruff_cache/

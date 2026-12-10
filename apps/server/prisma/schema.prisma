@@ -1,0 +1,819 @@
+// CloudMedia data model. See docs/ARCHITECTURE.md §5.
+// Conventions: UUIDv7 primary keys, soft delete via `deletedAt`, byte counts as BigInt,
+// tenant isolation by `projectId` on every asset-scoped row.
+// Extensions (vector, pg_trgm) and partial unique indexes are created in the migration SQL.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ------------------------------------------------------------------------------------------------
+// Enums
+// ------------------------------------------------------------------------------------------------
+
+enum PlatformRole {
+  USER
+  SUPER_ADMIN
+}
+
+enum OrgRole {
+  OWNER
+  ADMIN
+  PROJECT_MANAGER
+  DEVELOPER
+  EDITOR
+  VIEWER
+}
+
+enum EnvironmentKind {
+  DEVELOPMENT
+  STAGING
+  PRODUCTION
+}
+
+enum ProjectVisibility {
+  ORGANIZATION // every org member may access with their org role
+  RESTRICTED // only owners/admins and explicit project members
+}
+
+enum AssetCategory {
+  IMAGE
+  VIDEO
+  AUDIO
+  DOCUMENT
+  ARCHIVE
+}
+
+enum AssetAccess {
+  PUBLIC // unsigned delivery
+  SIGNED // delivery requires a valid URL signature
+  PRIVATE // no delivery except short-lived share/signed links
+}
+
+enum AssetStatus {
+  UPLOADING
+  SCANNING
+  READY
+  QUARANTINED
+  FAILED
+}
+
+enum DuplicatePolicy {
+  ALLOW
+  REJECT
+  REUSE
+}
+
+enum DerivativeKind {
+  TRANSFORM
+  THUMBNAIL
+  POSTER
+  PREVIEW
+  PAGE
+  HLS
+  VIDEO
+  AUDIO
+  DOCUMENT
+  AI
+}
+
+enum JobStatus {
+  QUEUED
+  ACTIVE
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum TokenType {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+  EMAIL_CHANGE
+}
+
+enum AuditCategory {
+  AUTH
+  SECURITY
+  DATA
+  ADMIN
+  SYSTEM
+}
+
+enum UploadSessionStatus {
+  ACTIVE
+  COMPLETED
+  ABORTED
+  EXPIRED
+}
+
+enum BackupKind {
+  DATABASE
+  ASSETS
+  FULL
+}
+
+enum BackupStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+// ------------------------------------------------------------------------------------------------
+// Identity
+// ------------------------------------------------------------------------------------------------
+
+model User {
+  id                 String       @id @default(uuid(7)) @db.Uuid
+  email              String       @unique
+  name               String?
+  avatarUrl          String?
+  passwordHash       String
+  platformRole       PlatformRole @default(USER)
+  emailVerifiedAt    DateTime?
+  suspendedAt        DateTime?
+  suspendedReason    String?
+  twoFactorSecret    String? // AES-256-GCM ciphertext
+  twoFactorEnabledAt DateTime?
+  failedLoginCount   Int          @default(0)
+  lockedUntil        DateTime?
+  lastLoginAt        DateTime?
+  lastLoginIp        String?
+  passwordChangedAt  DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  sessions           Session[]
+  loginEvents        LoginEvent[]
+  recoveryCodes      RecoveryCode[]
+  verificationTokens VerificationToken[]
+  memberships        Membership[]
+  projectMembers     ProjectMember[]
+  favorites          AssetFavorite[]
+  notifications      Notification[]
+  uploadedAssets     Asset[]             @relation("AssetUploader")
+}
+
+model Session {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  userId            String    @db.Uuid
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokenHash  String    @unique
+  previousTokenHash String? // detects refresh-token reuse
+  deviceId          String?
+  deviceName        String?
+  userAgent         String?
+  ip                String?
+  mfaVerified       Boolean   @default(false)
+  lastUsedAt        DateTime  @default(now())
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  revokedReason     String?
+  createdAt         DateTime  @default(now())
+
+  @@index([userId, revokedAt])
+  @@index([previousTokenHash])
+}
+
+model LoginEvent {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String?  @db.Uuid
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     String
+  success   Boolean
+  reason    String
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([ip, createdAt])
+}
+
+model RecoveryCode {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      TokenType
+  tokenHash String    @unique
+  data      Json?
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, type])
+}
+
+// ------------------------------------------------------------------------------------------------
+// Tenancy
+// ------------------------------------------------------------------------------------------------
+
+model Plan {
+  id                  String         @id @default(uuid(7)) @db.Uuid
+  code                String         @unique
+  name                String
+  description         String?
+  storageQuotaBytes   BigInt
+  bandwidthQuotaBytes BigInt // per calendar month, 0 = unlimited
+  maxProjects         Int
+  maxMembers          Int
+  maxFileSizeBytes    BigInt
+  features            Json           @default("{}")
+  priceMonthlyCents   Int? // reserved for future billing
+  currency            String?
+  isDefault           Boolean        @default(false)
+  active              Boolean        @default(true)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  organizations       Organization[]
+}
+
+model Organization {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  name                String
+  slug                String    @unique
+  planId              String?   @db.Uuid
+  plan                Plan?     @relation(fields: [planId], references: [id], onDelete: SetNull)
+  storageQuotaBytes   BigInt? // overrides plan
+  bandwidthQuotaBytes BigInt?
+  maxProjects         Int?
+  billingEmail        String?
+  settings            Json      @default("{}")
+  suspendedAt         DateTime?
+  suspendedReason     String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  deletedAt           DateTime?
+
+  memberships Membership[]
+  invitations Invitation[]
+  projects    Project[]
+}
+
+model Membership {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String       @db.Uuid
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           OrgRole
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model Invitation {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  email          String
+  role           OrgRole
+  tokenHash      String       @unique
+  invitedById    String?      @db.Uuid
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, email])
+}
+
+model Project {
+  id                     String            @id @default(uuid(7)) @db.Uuid
+  organizationId         String            @db.Uuid
+  organization           Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parentId               String?           @db.Uuid
+  parent                 Project?          @relation("ProjectEnvironments", fields: [parentId], references: [id], onDelete: Cascade)
+  environments           Project[]         @relation("ProjectEnvironments")
+  environment            EnvironmentKind   @default(PRODUCTION)
+  name                   String
+  slug                   String
+  cloudName              String            @unique
+  description            String?
+  visibility             ProjectVisibility @default(ORGANIZATION)
+  storageQuotaBytes      BigInt
+  storageUsedBytes       BigInt            @default(0)
+  bandwidthQuotaBytes    BigInt            @default(0) // per calendar month, 0 = unlimited
+  maxFileSizeBytes       BigInt
+  allowedFormats         String[]          @default([]) // lower-case extensions; empty = all supported
+  defaultAccess          AssetAccess       @default(PRIVATE)
+  duplicatePolicy        DuplicatePolicy   @default(ALLOW)
+  strictTransformations  Boolean           @default(false)
+  corsOrigins            String[]          @default(["*"])
+  customDomain           String?           @unique
+  customDomainToken      String?
+  customDomainVerifiedAt DateTime?
+  cacheMaxAge            Int?
+  trashRetentionDays     Int               @default(30)
+  derivativeRetentionDays Int              @default(90)
+  signingKeyVersion      Int               @default(1)
+  settings               Json              @default("{}")
+  suspendedAt            DateTime?
+  suspendedReason        String?
+  createdById            String?           @db.Uuid
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+  deletedAt              DateTime?
+
+  members              ProjectMember[]
+  apiKeys              ApiKey[]
+  uploadPresets        UploadPreset[]
+  namedTransformations NamedTransformation[]
+  webhooks             Webhook[]
+  folders              Folder[]
+  assets               Asset[]
+  uploadSessions       UploadSession[]
+  shareLinks           ShareLink[]
+
+  @@unique([organizationId, slug, environment])
+  @@index([parentId])
+}
+
+model ProjectMember {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  projectId String   @db.Uuid
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      OrgRole
+  createdAt DateTime @default(now())
+
+  @@unique([projectId, userId])
+  @@index([userId])
+}
+
+// ------------------------------------------------------------------------------------------------
+// Developer access
+// ------------------------------------------------------------------------------------------------
+
+model ApiKey {
+  id                      String    @id @default(uuid(7)) @db.Uuid
+  projectId               String    @db.Uuid
+  project                 Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name                    String
+  apiKey                  String    @unique // public identifier
+  secretHash              String // SHA-256 of the secret, for authentication
+  secretEncrypted         String // AES-256-GCM, needed to verify HMAC signatures
+  secretLast4             String
+  previousSecretHash      String?
+  previousSecretEncrypted String?
+  previousSecretExpiresAt DateTime?
+  scopes                  String[]
+  allowedIps              String[]  @default([])
+  rateLimitPerMinute      Int?
+  expiresAt               DateTime?
+  lastUsedAt              DateTime?
+  lastUsedIp              String?
+  revokedAt               DateTime?
+  rotatedAt               DateTime?
+  createdById             String?   @db.Uuid
+  createdAt               DateTime  @default(now())
+
+  @@index([projectId, revokedAt])
+}
+
+model ApiRequestLog {
+  id         BigInt   @id @default(autoincrement())
+  projectId  String?  @db.Uuid
+  apiKeyId   String?  @db.Uuid
+  userId     String?  @db.Uuid
+  method     String
+  route      String
+  statusCode Int
+  durationMs Int
+  ip         String?
+  userAgent  String?
+  requestId  String?
+  createdAt  DateTime @default(now())
+
+  @@index([projectId, createdAt])
+  @@index([apiKeyId, createdAt])
+  @@index([createdAt])
+}
+
+model UploadPreset {
+  id                     String       @id @default(uuid(7)) @db.Uuid
+  projectId              String       @db.Uuid
+  project                Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name                   String
+  unsigned               Boolean      @default(false)
+  folder                 String?
+  publicIdPrefix         String?
+  access                 AssetAccess?
+  tags                   String[]     @default([])
+  allowedFormats         String[]     @default([])
+  maxFileSizeBytes       BigInt?
+  useFilename            Boolean      @default(true)
+  uniqueFilename         Boolean      @default(true)
+  overwrite              Boolean      @default(false)
+  incomingTransformation String?
+  eagerTransformations   String[]     @default([])
+  aiTagging              Boolean      @default(false)
+  moderation             Boolean      @default(false)
+  createdAt              DateTime     @default(now())
+  updatedAt              DateTime     @updatedAt
+
+  @@unique([projectId, name])
+}
+
+model NamedTransformation {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  projectId      String   @db.Uuid
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name           String
+  transformation String
+  description    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([projectId, name])
+}
+
+model Webhook {
+  id                  String            @id @default(uuid(7)) @db.Uuid
+  projectId           String            @db.Uuid
+  project             Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name                String?
+  url                 String
+  secretEncrypted     String
+  events              String[]
+  active              Boolean           @default(true)
+  consecutiveFailures Int               @default(0)
+  lastDeliveryAt      DateTime?
+  lastStatusCode      Int?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  deliveries          WebhookDelivery[]
+
+  @@index([projectId])
+}
+
+model WebhookDelivery {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  webhookId       String   @db.Uuid
+  webhook         Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  event           String
+  payload         Json
+  success         Boolean
+  statusCode      Int?
+  error           String?
+  responseSnippet String?
+  durationMs      Int?
+  attempt         Int
+  createdAt       DateTime @default(now())
+
+  @@index([webhookId, createdAt])
+}
+
+// ------------------------------------------------------------------------------------------------
+// Assets
+// ------------------------------------------------------------------------------------------------
+
+model Folder {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  projectId String   @db.Uuid
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  parentId  String?  @db.Uuid
+  parent    Folder?  @relation("FolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  Folder[] @relation("FolderTree")
+  name      String
+  path      String // materialized path without leading/trailing slash, e.g. "marketing/2026"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  assets    Asset[]
+
+  @@unique([projectId, path])
+  @@index([projectId, parentId])
+}
+
+model Asset {
+  id               String                     @id @default(uuid(7)) @db.Uuid
+  projectId        String                     @db.Uuid
+  project          Project                    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  folderId         String?                    @db.Uuid
+  folder           Folder?                    @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  publicId         String // unique per project among non-deleted assets (partial index)
+  filename         String
+  originalFilename String
+  extension        String
+  format           String
+  mime             String
+  category         AssetCategory
+  size             BigInt
+  sha256           String
+  phash            String?
+  width            Int?
+  height           Int?
+  duration         Float?
+  pages            Int?
+  frameRate        Float?
+  bitrate          Int?
+  videoCodec       String?
+  audioCodec       String?
+  hasAudio         Boolean?
+  metadata         Json                       @default("{}")
+  blurhash         String?
+  dominantColor    String?
+  status           AssetStatus                @default(SCANNING)
+  access           AssetAccess                @default(PRIVATE)
+  version          Int                        @default(1)
+  objectKey        String                     @unique
+  tags             String[]                   @default([])
+  aiTags           String[]                   @default([])
+  title            String?
+  description      String?
+  altText          String?
+  ocrText          String?
+  moderationStatus String?
+  moderationLabels Json?
+  embedding        Unsupported("vector(512)")?
+  uploadedById     String?                    @db.Uuid
+  uploadedBy       User?                      @relation("AssetUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  apiKeyId         String?                    @db.Uuid
+  publishedAt      DateTime?
+  deletedAt        DateTime?
+  deletedById      String?                    @db.Uuid
+  lastAccessedAt   DateTime?
+  createdAt        DateTime                   @default(now())
+  updatedAt        DateTime                   @updatedAt
+
+  versions    AssetVersion[]
+  derivatives Derivative[]
+  favorites   AssetFavorite[]
+  shareLinks  ShareLink[]
+  jobs        ProcessingJob[]
+  dailyStats  AssetStatDaily[]
+
+  @@index([projectId, deletedAt, createdAt])
+  @@index([projectId, category, deletedAt])
+  @@index([projectId, sha256])
+  @@index([projectId, folderId])
+  @@index([tags], type: Gin)
+}
+
+model AssetVersion {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  assetId     String   @db.Uuid
+  asset       Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  version     Int
+  objectKey   String   @unique
+  filename    String
+  size        BigInt
+  sha256      String
+  mime        String
+  format      String
+  width       Int?
+  height      Int?
+  comment     String?
+  createdById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@unique([assetId, version])
+}
+
+model AssetFavorite {
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assetId   String   @db.Uuid
+  asset     Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, assetId])
+  @@index([assetId])
+}
+
+model Derivative {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  assetId        String         @db.Uuid
+  asset          Asset          @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  projectId      String         @db.Uuid
+  version        Int
+  kind           DerivativeKind
+  transformation String // canonical transformation or profile name
+  objectKey      String         @unique
+  mime           String
+  size           BigInt
+  width          Int?
+  height         Int?
+  duration       Float?
+  hits           Int            @default(0)
+  lastAccessedAt DateTime       @default(now())
+  createdAt      DateTime       @default(now())
+
+  @@unique([assetId, version, kind, transformation])
+  @@index([projectId])
+  @@index([lastAccessedAt])
+}
+
+model ShareLink {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  assetId        String    @db.Uuid
+  asset          Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  projectId      String    @db.Uuid
+  project        Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tokenHash      String    @unique
+  tokenPrefix    String
+  expiresAt      DateTime?
+  maxDownloads   Int?
+  downloadCount  Int       @default(0)
+  passwordHash   String?
+  allowDownload  Boolean   @default(true)
+  createdById    String?   @db.Uuid
+  revokedAt      DateTime?
+  lastAccessedAt DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([assetId])
+}
+
+model UploadSession {
+  id            String              @id @default(uuid(7)) @db.Uuid
+  projectId     String              @db.Uuid
+  project       Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assetId       String              @db.Uuid // pre-allocated id of the asset to be created
+  objectKey     String              @unique
+  s3UploadId    String
+  filename      String
+  size          BigInt
+  partSize      Int
+  totalParts    Int
+  params        Json                @default("{}")
+  status        UploadSessionStatus @default(ACTIVE)
+  reservedBytes BigInt
+  createdById   String?             @db.Uuid
+  apiKeyId      String?             @db.Uuid
+  expiresAt     DateTime
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  parts         UploadSessionPart[]
+
+  @@index([projectId, status])
+  @@index([status, expiresAt])
+}
+
+model UploadSessionPart {
+  sessionId  String        @db.Uuid
+  session    UploadSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  partNumber Int
+  etag       String
+  size       Int
+  sha256     String
+  createdAt  DateTime      @default(now())
+
+  @@id([sessionId, partNumber])
+}
+
+// ------------------------------------------------------------------------------------------------
+// Processing, analytics, audit, system
+// ------------------------------------------------------------------------------------------------
+
+model ProcessingJob {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  projectId   String?   @db.Uuid
+  assetId     String?   @db.Uuid
+  asset       Asset?    @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  type        String
+  queue       String
+  status      JobStatus @default(QUEUED)
+  progress    Int       @default(0)
+  params      Json      @default("{}")
+  result      Json?
+  error       String?
+  attempts    Int       @default(0)
+  bullJobId   String?
+  createdById String?   @db.Uuid
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  durationMs  Int?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([projectId, createdAt])
+  @@index([status, createdAt])
+  @@index([assetId])
+}
+
+// Per-project daily rollup of live Redis counters (flushed every minute by the worker).
+// Platform-wide rows use projectId 00000000-0000-0000-0000-000000000000.
+model UsageDaily {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  projectId       String   @db.Uuid
+  date            DateTime @db.Date
+  uploads         Int      @default(0)
+  uploadBytes     BigInt   @default(0)
+  failedUploads   Int      @default(0)
+  requests        Int      @default(0)
+  bandwidthBytes  BigInt   @default(0)
+  cacheHits       Int      @default(0)
+  cacheMisses     Int      @default(0)
+  transformations Int      @default(0)
+  downloads       Int      @default(0)
+  failedRequests  Int      @default(0)
+  apiRequests     Int      @default(0)
+  apiErrors       Int      @default(0)
+  processingJobs  Int      @default(0)
+  failedJobs      Int      @default(0)
+  processingMs    BigInt   @default(0)
+  storageBytes    BigInt?
+  assetCount      Int?
+
+  @@unique([projectId, date])
+  @@index([date])
+}
+
+model AssetStatDaily {
+  assetId        String   @db.Uuid
+  asset          Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  projectId      String   @db.Uuid
+  date           DateTime @db.Date
+  requests       Int      @default(0)
+  downloads      Int      @default(0)
+  bandwidthBytes BigInt   @default(0)
+
+  @@id([assetId, date])
+  @@index([projectId, date])
+}
+
+model AuditLog {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  category       AuditCategory
+  action         String
+  organizationId String?       @db.Uuid
+  projectId      String?       @db.Uuid
+  actorUserId    String?       @db.Uuid
+  actorApiKeyId  String?       @db.Uuid
+  actorEmail     String?
+  targetType     String?
+  targetId       String?
+  ip             String?
+  userAgent      String?
+  requestId      String?
+  metadata       Json          @default("{}")
+  createdAt      DateTime      @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([category, createdAt])
+}
+
+model Notification {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  userId         String    @db.Uuid
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String?   @db.Uuid
+  projectId      String?   @db.Uuid
+  type           String
+  severity       String    @default("info")
+  title          String
+  body           String?
+  link           String?
+  readAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+}
+
+model SystemSetting {
+  key         String   @id
+  value       Json
+  updatedById String?  @db.Uuid
+  updatedAt   DateTime @updatedAt
+}
+
+model Backup {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  kind        BackupKind
+  status      BackupStatus @default(RUNNING)
+  trigger     String // manual | scheduled
+  destination String // local | s3
+  location    String?
+  sizeBytes   BigInt?
+  checksum    String?
+  error       String?
+  createdById String?      @db.Uuid
+  startedAt   DateTime     @default(now())
+  finishedAt  DateTime?
+  verifiedAt  DateTime?
+  restoredAt  DateTime?
+
+  @@index([startedAt])
+}

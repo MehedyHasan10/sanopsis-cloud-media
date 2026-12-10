@@ -1,0 +1,45 @@
+# CloudMedia AI service: runtime dependencies shared by the CPU and GPU images.
+#
+# PyTorch / torchvision / onnxruntime are NOT listed here: they come from
+# requirements-cpu.txt (default, PyTorch CPU wheel index) or requirements-gpu.txt
+# (CUDA wheels). The Dockerfile installs `-r requirements-<variant>.txt -r requirements.txt`
+# in ONE pip invocation so everything is resolved together.
+#
+# Licenses (all permissive; no AGPL/GPL code is installed):
+#   grpcio, protobuf, fastapi, uvicorn, prometheus_client, boto3, transformers,
+#   rapidocr, pytesseract ............................................ Apache-2.0 / BSD / MIT
+#   open_clip_torch ............. MIT-style      rembg ................. MIT
+#   Pillow ...................... MIT-CMU (HPND) numpy, scipy, imagehash BSD
+#   opencv-python-headless ...... Apache-2.0 (OpenCV 4.5+)
+
+# ---- RPC / HTTP / metrics ------------------------------------------------------------
+# grpcio, grpcio-tools (requirements-codegen.txt) and protobuf MUST move together: stubs are
+# generated at build time and refuse to load on an older runtime.
+grpcio==1.86.0
+protobuf==7.36.2
+fastapi==0.166.0
+uvicorn==0.56.0
+prometheus_client==0.26.0
+
+# ---- Object storage ---------------------------------------------------------------------
+boto3==1.44.21
+
+# ---- Imaging (no ML) ----------------------------------------------------------------------
+pillow==13.0.0
+numpy==2.5.5
+scipy==1.18.1
+imagehash==4.3.2
+# Headless build: no libGL/X11 in the image. 4.x line kept for RapidOCR compatibility.
+opencv-python-headless==4.14.0.94
+
+# ---- Models -------------------------------------------------------------------------------
+# embed + tag (OpenCLIP ViT-B-32 / laion2b_s34b_b79k)
+open_clip_torch==4.2.2
+# caption (BLIP base) + moderate (Falconsai ViT)
+transformers==5.27.0
+# ocr (PP-OCR ONNX models are bundled inside the wheel; no download at runtime)
+rapidocr==3.10.1
+# ocr fallback (needs the `tesseract-ocr` apt package; Dockerfile build-arg INSTALL_TESSERACT=true)
+pytesseract==0.3.13
+# remove_background (u2net / isnet-general-use ONNX, downloaded to $AI_MODEL_DIR/rembg)
+rembg==2.0.90

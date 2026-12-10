@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>New product</title></head>
+<body>
+  <h1>New product</h1>
+
+  {# 1) Classic form: the file goes through Django and CloudMediaStorage uploads it. #}
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit">Save</button>
+  </form>
+
+  {# 2) Direct upload: the browser gets a token from Django and uploads straight to CloudMedia. #}
+  <h2>Direct upload (no file through Django)</h2>
+  <input type="file" id="direct" accept="image/*">
+  <progress id="progress" max="1" value="0"></progress>
+  <pre id="result"></pre>
+  <script>
+    document.getElementById('direct').addEventListener('change', async (event) => {
+      const file = event.target.files[0];
+      if (!file) return;
+      const tokenRes = await fetch("{% url 'catalog:upload-token' %}", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}' },
+        body: JSON.stringify({ filename: file.name, size: file.size, type: file.type }),
+      });
+      const token = await tokenRes.json();
+      const form = new FormData();
+      form.append('tags', 'django,direct');
+      form.append('file', file);                       // fields first, file last
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', token.uploadUrl);
+      xhr.setRequestHeader(token.header || 'X-Upload-Token', token.token);
+      xhr.upload.onprogress = (e) => { document.getElementById('progress').value = e.loaded / e.total; };
+      xhr.onload = () => { document.getElementById('result').textContent = xhr.responseText; };
+      xhr.send(form);
+    });
+  </script>
+</body>
+</html>

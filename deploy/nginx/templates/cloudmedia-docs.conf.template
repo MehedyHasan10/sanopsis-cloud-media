@@ -1,0 +1,55 @@
+${CM_GENERATED_HEADER}
+#
+# Developer documentation: https://${DOCS_HOST}  ->  web (host-based routing to the docs section)
+
+server {
+    listen 80;
+${CM_LISTEN_80_V6}
+    server_name ${DOCS_HOST};
+    server_tokens off;
+    include ${CM_SNIPPETS}/cloudmedia-cloudflare-realip.conf;
+    access_log ${NGINX_LOG_DIR}/docs.access.log cloudmedia_json;
+    error_log ${NGINX_LOG_DIR}/docs.error.log warn;
+    include ${CM_SNIPPETS}/cloudmedia-acme.conf;
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl${CM_LISTEN_HTTP2};
+${CM_LISTEN_443_V6}
+${CM_HTTP2_DIRECTIVE}
+    server_name ${DOCS_HOST};
+    server_tokens off;
+
+    ssl_certificate ${CM_SSL_CERT};
+    ssl_certificate_key ${CM_SSL_KEY};
+    include ${CM_SNIPPETS}/cloudmedia-tls.conf;
+${CM_ORIGIN_PULL}
+
+    include ${CM_SNIPPETS}/cloudmedia-cloudflare-realip.conf;
+    include ${CM_SNIPPETS}/cloudmedia-proxy.conf;
+    include ${CM_SNIPPETS}/cloudmedia-security-headers.conf;
+    add_header Strict-Transport-Security "${CM_HSTS}" always;
+    include ${CM_SNIPPETS}/cloudmedia-gzip.conf;
+${CM_BROTLI}
+
+    access_log ${NGINX_LOG_DIR}/docs.access.log cloudmedia_json;
+    error_log ${NGINX_LOG_DIR}/docs.error.log warn;
+
+    # Read-only site: no request bodies beyond small forms.
+    client_max_body_size 1m;
+    limit_conn cm_conn 128;
+
+    include ${CM_SNIPPETS}/cloudmedia-deny.conf;
+
+    location ^~ /_next/static/ {
+        proxy_pass http://cloudmedia_web;
+    }
+
+    location / {
+        limit_req zone=cm_web burst=${NGINX_WEB_BURST} nodelay;
+        proxy_pass http://cloudmedia_web;
+    }
+}

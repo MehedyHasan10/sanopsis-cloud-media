@@ -1,0 +1,293 @@
+# CloudMedia continuous integration: build, lint, typecheck, unit + integration tests, AI tests,
+# Playwright end-to-end tests, deployment-config validation and image builds.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22'
+  NEXT_TELEMETRY_DISABLED: '1'
+  CHECKPOINT_DISABLE: '1'
+  # Never used to connect during build/lint/unit jobs; prisma.config.ts requires a value.
+  DATABASE_URL: postgresql://cloudmedia:cloudmedia@127.0.0.1:5432/cloudmedia
+
+jobs:
+  # -----------------------------------------------------------------------------------------------
+  build-test:
+    name: Build, lint, typecheck, unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Build shared packages (shared -> sdk)
+        run: npm run build:packages
+      - name: Prisma generate + validate
+        run: |
+          npm run db:generate
+          npx --workspace=@cloudmedia/server prisma validate
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build server and web
+        run: |
+          npm run build -w @cloudmedia/server
+          npm run build -w @cloudmedia/web
+
+  # -----------------------------------------------------------------------------------------------
+  integration:
+    name: Integration tests (PostgreSQL, Redis, SeaweedFS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:1.0.0-pg17
+        env:
+          POSTGRES_DB: cloudmedia
+          POSTGRES_USER: cloudmedia
+          POSTGRES_PASSWORD: cloudmedia
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cloudmedia -d cloudmedia"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+      redis:
+        # Service containers cannot take a command, so CI Redis runs without a password.
+        image: redis:8.8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+      mailpit:
+        image: axllent/mailpit:v1.34.1
+        ports: ['1025:1025', '8025:8025']
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://cloudmedia:cloudmedia@127.0.0.1:5432/cloudmedia
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_SECRET: ci-jwt-secret-0123456789abcdef0123456789abcdef
+      MASTER_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      STORAGE_DRIVER: s3
+      S3_ENDPOINT: http://127.0.0.1:8333
+      S3_ACCESS_KEY: ciaccesskey
+      S3_SECRET_KEY: cisecretkey0123456789
+      S3_BUCKET: cloudmedia-ci
+      S3_FORCE_PATH_STYLE: 'true'
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: '1025'
+      # ClamAV needs minutes to download signatures; the scanner is covered by mocks in tests.
+      MALWARE_SCAN: disabled
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start SeaweedFS (same entrypoint as production)
+        run: |
+          docker run -d --name seaweedfs -p 127.0.0.1:8333:8333 \
+            -e S3_ACCESS_KEY="$S3_ACCESS_KEY" -e S3_SECRET_KEY="$S3_SECRET_KEY" -e VOLUME_SIZE_LIMIT_MB=256 \
+            -v "$PWD/deploy/seaweedfs/entrypoint.sh:/etc/cloudmedia/seaweedfs-entrypoint.sh:ro" \
+            --entrypoint /bin/sh chrislusf/seaweedfs:4.57_large_disk /etc/cloudmedia/seaweedfs-entrypoint.sh
+          for i in $(seq 1 60); do
+            curl -fsS -o /dev/null http://127.0.0.1:8333/healthz && exit 0
+            sleep 2
+          done
+          docker logs seaweedfs
+          exit 1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build:packages
+      - run: npm run db:generate
+      - name: Apply migrations
+        run: npm run db:migrate
+      - name: Integration tests
+        run: npm run test:integration
+      - name: SeaweedFS logs on failure
+        if: failure()
+        run: docker logs seaweedfs | tail -n 200
+
+  # -----------------------------------------------------------------------------------------------
+  ai:
+    name: AI service tests (pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Detect AI service
+        id: detect
+        run: |
+          if [ -d apps/ai/tests ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-python@v5
+        if: steps.detect.outputs.present == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            apps/ai/requirements*.txt
+            apps/ai/pyproject.toml
+      - name: Install dependencies
+        if: steps.detect.outputs.present == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f apps/ai/requirements-dev.txt ]; then pip install -r apps/ai/requirements-dev.txt
+          elif [ -f apps/ai/requirements.txt ]; then pip install -r apps/ai/requirements.txt pytest
+          elif [ -f apps/ai/pyproject.toml ]; then pip install -e "apps/ai" pytest
+          fi
+      - name: pytest
+        if: steps.detect.outputs.present == 'true'
+        run: pytest apps/ai/tests -q
+
+  # -----------------------------------------------------------------------------------------------
+  e2e:
+    name: End-to-end (Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Start as informational; make it required once the suite is stable.
+    continue-on-error: true
+    env:
+      NODE_ENV: development
+      MALWARE_SCAN: disabled
+      SEED_ADMIN_EMAIL: admin@ci.local
+      SEED_ADMIN_PASSWORD: ci-admin-password-123
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Development .env and infrastructure (docker compose)
+        run: |
+          npm run setup:env
+          docker compose up -d --wait postgres redis seaweedfs mailpit
+      - name: Build, migrate, seed
+        run: |
+          npm run build
+          npm run db:migrate
+          npm run db:seed
+      - name: Start the platform
+        run: |
+          mkdir -p e2e-logs
+          nohup npm run start:api -w @cloudmedia/server > e2e-logs/api.log 2>&1 &
+          nohup npm run start:delivery -w @cloudmedia/server > e2e-logs/delivery.log 2>&1 &
+          nohup npm run start:worker -w @cloudmedia/server > e2e-logs/worker.log 2>&1 &
+          nohup npm run start -w @cloudmedia/web > e2e-logs/web.log 2>&1 &
+          for i in $(seq 1 90); do
+            curl -fsS -o /dev/null http://127.0.0.1:4000/api/v1/health \
+              && curl -fsS -o /dev/null http://127.0.0.1:3000/ && exit 0
+            sleep 2
+          done
+          tail -n 100 e2e-logs/*.log
+          exit 1
+      - name: Install Playwright browsers
+        run: npx --workspace=@cloudmedia/web playwright install --with-deps chromium
+      - name: Playwright
+        run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+            e2e-logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # -----------------------------------------------------------------------------------------------
+  deploy-config:
+    name: Validate deployment configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compose files
+        run: |
+          cp .env.example .env
+          docker compose -f compose.yaml config -q
+          CLOUDMEDIA_ENV_FILE=.env.prod.example docker compose --env-file deploy/.env.prod.example \
+            -f deploy/compose.prod.yaml config -q
+      - name: Shell scripts (bash -n + shellcheck)
+        run: |
+          for f in deploy/scripts/*.sh deploy/docker/server/*.sh deploy/seaweedfs/*.sh; do bash -n "$f"; done
+          shellcheck -S warning -x deploy/scripts/*.sh deploy/docker/server/*.sh deploy/seaweedfs/*.sh
+      - name: Prometheus config and rules
+        run: |
+          docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.16.0 check config /etc/prometheus/prometheus.yml
+      - name: Render Nginx sites and run nginx -t
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          mkdir -p "$work/certs"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=ci.invalid" \
+            -keyout "$work/certs/origin.key" -out "$work/certs/origin.pem"
+          sed -e 's#^SSL_CERTIFICATE=.*#SSL_CERTIFICATE=/etc/ssl/cloudmedia/origin.pem#' deploy/.env.prod.example > "$work/env"
+          CLOUDMEDIA_DIR=/opt/cloudmedia NGINX_ENABLE_IPV6=true \
+            bash deploy/scripts/render-nginx.sh --env-file "$work/env" --out "$work/sites" --nginx-version 1.30.0
+          cat > "$work/nginx.conf" <<'EOF'
+          user nginx;
+          events {}
+          http {
+              include /etc/nginx/mime.types;
+              include /etc/nginx/sites-enabled/*;
+          }
+          EOF
+          docker run --rm \
+            -v "$work/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$work/sites:/etc/nginx/sites-enabled:ro" \
+            -v "$PWD/deploy/nginx/snippets:/opt/cloudmedia/nginx/snippets:ro" \
+            -v "$work/certs:/etc/ssl/cloudmedia:ro" \
+            nginx:1.30-alpine sh -c 'mkdir -p /var/log/nginx/cloudmedia && nginx -t'
+
+  # -----------------------------------------------------------------------------------------------
+  docker:
+    name: Docker images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: [build-test]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: server
+            context: .
+            dockerfile: apps/server/Dockerfile
+          - name: web
+            context: .
+            dockerfile: apps/web/Dockerfile
+          - name: ai
+            context: .
+            dockerfile: apps/ai/Dockerfile
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Dockerfile
+        id: check
+        run: |
+          if [ -f "${{ matrix.dockerfile }}" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: docker/setup-buildx-action@v3
+        if: steps.check.outputs.present == 'true'
+      - uses: docker/build-push-action@v6
+        if: steps.check.outputs.present == 'true'
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

@@ -1,0 +1,22 @@
+name: cloudmedia_flutter
+description: >-
+  Flutter widgets for CloudMedia: responsive CloudMediaImage, video posters, and token-based
+  uploads with progress (no API secret in the app). Built on the cloudmedia Dart SDK.
+version: 1.0.0
+publish_to: none # depends on ../dart by path
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+  flutter: '>=3.10.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cloudmedia:
+    path: ../dart
+  http: ^1.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0

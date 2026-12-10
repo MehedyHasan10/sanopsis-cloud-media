@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloudmedia"
+version = "1.0.0"
+description = "Official Python SDK for CloudMedia: uploads, asset management, transformation URLs, signed URLs and webhooks."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "CloudMedia" }]
+keywords = ["cloudmedia", "media", "images", "video", "upload", "cdn", "transformations", "django"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Framework :: Django",
+  "Topic :: Multimedia",
+  "Typing :: Typed",
+]
+# Zero runtime dependencies: HTTP via urllib, HMAC via hashlib/hmac.
+dependencies = []
+
+[project.optional-dependencies]
+django = ["Django>=4.2"]
+
+[project.urls]
+Documentation = "https://github.com/cloudmedia/cloudmedia/blob/main/docs/SDKS.md"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cloudmedia = ["py.typed"]

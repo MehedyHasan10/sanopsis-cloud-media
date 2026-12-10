@@ -1,0 +1,20 @@
+{
+  "name": "cloudmedia-example-react",
+  "private": true,
+  "type": "module",
+  "description": "React components from @cloudmedia/sdk/react: CloudMediaImage, CloudMediaVideo, UploadButton, useUpload. Bundler-agnostic.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "token-server": "node server/token-server.mjs"
+  },
+  "dependencies": {
+    "@cloudmedia/sdk": "file:../../packages/sdk-js",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "~5.9.3"
+  }
+}

@@ -1,0 +1,35 @@
+# Dependencies & builds
+node_modules/
+dist/
+dist-test/
+.next/
+out/
+*.tsbuildinfo
+coverage/
+playwright-report/
+test-results/
+__pycache__/
+*.pyc
+.venv/
+sdks/php/vendor/
+.dart_tool/
+sdks/dart/pubspec.lock
+sdks/flutter/pubspec.lock
+
+# Generated
+apps/server/src/generated/
+
+# Secrets & local data
+.env
+.env.*
+!.env.example
+storage/
+backups/
+.backups/
+*.pem
+*.key
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/

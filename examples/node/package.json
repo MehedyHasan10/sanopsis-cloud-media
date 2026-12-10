@@ -1,0 +1,17 @@
+{
+  "name": "cloudmedia-example-node",
+  "private": true,
+  "type": "module",
+  "description": "CloudMedia JavaScript SDK on Node.js: upload, list, transformation URL, signed URL, delete, webhooks.",
+  "scripts": {
+    "quickstart": "node --env-file-if-exists=.env quickstart.mjs",
+    "urls": "node urls.mjs",
+    "webhooks": "node --env-file-if-exists=.env webhook-server.mjs"
+  },
+  "dependencies": {
+    "@cloudmedia/sdk": "file:../../packages/sdk-js"
+  },
+  "engines": {
+    "node": ">=20.16"
+  }
+}

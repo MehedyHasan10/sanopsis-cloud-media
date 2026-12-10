@@ -1,0 +1,64 @@
+# Root build context rules (used by any Dockerfile built from the repository root that has no
+# <Dockerfile>.dockerignore of its own). apps/server/Dockerfile and apps/web/Dockerfile have
+# their own, stricter files next to them (BuildKit picks <Dockerfile>.dockerignore first).
+
+# VCS, editors, OS noise
+.git
+.gitignore
+.gitattributes
+.github
+.vscode
+.idea
+**/.DS_Store
+**/Thumbs.db
+
+# Dependencies and build output (rebuilt inside the image)
+**/node_modules
+**/dist
+**/.next
+**/coverage
+**/*.tsbuildinfo
+**/.turbo
+**/.cache
+apps/server/src/generated
+
+# Tests / reports
+**/playwright-report
+**/test-results
+**/.nyc_output
+
+# Python
+**/__pycache__
+**/*.pyc
+**/.venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+
+# Secrets and local data: never send them to the daemon
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
+storage
+backups
+.backups
+**/*.log
+**/*.dump
+**/*.age
+**/*.gpg
+
+# Not needed by any image
+docs
+examples
+sdks
+scripts
+README.md
+deploy/*
+!deploy/docker
+!deploy/seaweedfs

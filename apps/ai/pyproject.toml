@@ -1,0 +1,23 @@
+[project]
+name = "cloudmedia-ai"
+version = "0.1.0"
+description = "CloudMedia self-hosted AI service (gRPC cloudmedia.ai.v1.AiService + FastAPI health/metrics)"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+# Dependencies are pinned in requirements*.txt (installed by the Dockerfile); see docs/AI.md.
+
+[project.scripts]
+cloudmedia-ai = "cloudmedia_ai.main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    "error::DeprecationWarning:cloudmedia_ai.*",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["cloudmedia_ai/_proto"]

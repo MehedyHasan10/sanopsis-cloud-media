@@ -1,0 +1,13 @@
+# GPU variant (docker build --build-arg AI_VARIANT=gpu). NVIDIA CUDA 12.6 builds of PyTorch;
+# the CUDA/cuDNN runtime libraries arrive as pip wheels (~3 GB), so the base image stays
+# python:3.12-slim. Host requirements: NVIDIA driver >= 560 and the NVIDIA Container Toolkit.
+# For CUDA 13 hosts (driver >= 580) switch both the index and the pins to cu130.
+#
+# Only the PyTorch models (CLIP, BLIP, Faster R-CNN, ViT moderation) use the GPU. The ONNX
+# models (rembg, RapidOCR) deliberately stay on the CPU onnxruntime build: onnxruntime-gpu
+# links against its own CUDA major version and mixing it with PyTorch's CUDA wheels is the most
+# common cause of broken GPU images. These ONNX models are small and fast on CPU.
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.14.1+cu126
+torchvision==0.29.1+cu126
+onnxruntime==1.32.0

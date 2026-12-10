@@ -1,0 +1,20 @@
+{
+  "name": "@cloudmedia/shared",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Contracts shared by the CloudMedia server, web app and SDK: transformations, formats, permissions, delivery URLs.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "~5.9.3"
+  }
+}

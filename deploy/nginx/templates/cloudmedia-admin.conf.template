@@ -1,0 +1,61 @@
+${CM_GENERATED_HEADER}
+#
+# Super-admin panel: https://${ADMIN_HOST}  ->  web (host-based routing to the admin section)
+# Optional: IP allowlist (ADMIN_ALLOW_CIDRS) and Grafana under /grafana/ behind basic auth
+# (GRAFANA_NGINX_LOCATION=true). Authorization itself is enforced by the API (SUPER_ADMIN role).
+
+server {
+    listen 80;
+${CM_LISTEN_80_V6}
+    server_name ${ADMIN_HOST};
+    server_tokens off;
+    include ${CM_SNIPPETS}/cloudmedia-cloudflare-realip.conf;
+    access_log ${NGINX_LOG_DIR}/admin.access.log cloudmedia_json;
+    error_log ${NGINX_LOG_DIR}/admin.error.log warn;
+    include ${CM_SNIPPETS}/cloudmedia-acme.conf;
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl${CM_LISTEN_HTTP2};
+${CM_LISTEN_443_V6}
+${CM_HTTP2_DIRECTIVE}
+    server_name ${ADMIN_HOST};
+    server_tokens off;
+
+    ssl_certificate ${CM_SSL_CERT};
+    ssl_certificate_key ${CM_SSL_KEY};
+    include ${CM_SNIPPETS}/cloudmedia-tls.conf;
+${CM_ORIGIN_PULL}
+
+    include ${CM_SNIPPETS}/cloudmedia-cloudflare-realip.conf;
+    include ${CM_SNIPPETS}/cloudmedia-proxy.conf;
+    include ${CM_SNIPPETS}/cloudmedia-security-headers.conf;
+    add_header Strict-Transport-Security "${CM_HSTS}" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    include ${CM_SNIPPETS}/cloudmedia-gzip.conf;
+${CM_BROTLI}
+
+    access_log ${NGINX_LOG_DIR}/admin.access.log cloudmedia_json;
+    error_log ${NGINX_LOG_DIR}/admin.error.log warn;
+
+    client_max_body_size ${NGINX_WEB_MAX_BODY};
+    limit_conn cm_conn 64;
+
+${CM_ADMIN_ACCESS}
+
+    include ${CM_SNIPPETS}/cloudmedia-deny.conf;
+
+${CM_GRAFANA_LOCATION}
+
+    location ^~ /_next/static/ {
+        proxy_pass http://cloudmedia_web;
+    }
+
+    location / {
+        limit_req zone=cm_web burst=${NGINX_WEB_BURST} nodelay;
+        proxy_pass http://cloudmedia_web;
+    }
+}

@@ -1,0 +1,21 @@
+{
+    "name": "cloudmedia/examples-php",
+    "description": "Runnable examples for the CloudMedia PHP SDK",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.1",
+        "cloudmedia/cloudmedia-php": "*@dev"
+    },
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../../sdks/php",
+            "options": {
+                "symlink": true
+            }
+        }
+    ],
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

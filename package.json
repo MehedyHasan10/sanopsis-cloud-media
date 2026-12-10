@@ -1,0 +1,39 @@
+{
+  "name": "cloudmedia",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted media and digital asset management platform",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "packages/shared",
+    "packages/sdk-js",
+    "apps/server",
+    "apps/web"
+  ],
+  "scripts": {
+    "setup:env": "node scripts/setup-env.mjs",
+    "infra:up": "docker compose up -d postgres redis seaweedfs clamav mailpit",
+    "infra:down": "docker compose down",
+    "build:packages": "npm run build -w @cloudmedia/shared && npm run build -w @cloudmedia/sdk",
+    "build": "npm run build:packages && npm run build -w @cloudmedia/server && npm run build -w @cloudmedia/web",
+    "dev": "npm run build:packages && npm run build -w @cloudmedia/server && concurrently -k -n tsc,api,delivery,worker,web -c gray,blue,green,yellow,magenta \"npm run dev:build -w @cloudmedia/server\" \"npm run dev:api -w @cloudmedia/server\" \"npm run dev:delivery -w @cloudmedia/server\" \"npm run dev:worker -w @cloudmedia/server\" \"npm run dev -w @cloudmedia/web\"",
+    "db:generate": "npm run db:generate -w @cloudmedia/server",
+    "db:migrate": "npm run db:migrate -w @cloudmedia/server",
+    "db:seed": "npm run db:seed -w @cloudmedia/server",
+    "db:validate": "npm run db:validate -w @cloudmedia/server",
+    "lint": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "test:integration": "npm run test:integration -w @cloudmedia/server",
+    "test:e2e": "npm run test:e2e -w @cloudmedia/web",
+    "format": "prettier --write \"**/*.{ts,tsx,js,mjs,json,md,yml,yaml,css}\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "prettier": "^3.6.2",
+    "typescript": "~5.9.3"
+  }
+}

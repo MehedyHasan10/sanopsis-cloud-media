@@ -1,0 +1,17 @@
+[Unit]
+Description=CloudMedia backup (PostgreSQL dump + object storage mirror)
+Documentation=file:///opt/cloudmedia/scripts/backup.sh
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cloudmedia/scripts/backup.sh
+WorkingDirectory=/opt/cloudmedia
+# Backups must not starve the platform.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=12h
+PrivateTmp=true
+NoNewPrivileges=true

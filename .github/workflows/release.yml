@@ -1,0 +1,152 @@
+# CloudMedia release: on a v* tag, build and push the images to GHCR, then deploy to the server
+# over SSH with deploy/scripts/deploy.sh (automatic rollback to /opt/cloudmedia/.last-good-tag
+# when the new version is unhealthy).
+#
+# Required repository/environment secrets (Settings > Secrets and variables > Actions,
+# preferably on the "production" environment with required reviewers):
+#   DEPLOY_HOST          server hostname or IP
+#   DEPLOY_USER          SSH user allowed to run the deploy script via sudo (see docs/DEPLOYMENT.md)
+#   DEPLOY_SSH_KEY       private key (ed25519) of that user, no passphrase
+#   DEPLOY_KNOWN_HOSTS   output of `ssh-keyscan -t ed25519 <host>` (pins the host key)
+# Optional:
+#   DEPLOY_PORT          SSH port (default 22)
+# GITHUB_TOKEN pushes the images (packages: write). The server pulls them with its own
+# read-only credentials (`sudo docker login ghcr.io` once with a read:packages token) unless the
+# packages are public.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing image tag to deploy again (e.g. v1.4.0)
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-production
+  cancel-in-progress: false
+
+jobs:
+  images:
+    name: Build & push ${{ matrix.name }}
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: server
+            context: .
+            dockerfile: apps/server/Dockerfile
+          - name: web
+            context: .
+            dockerfile: apps/web/Dockerfile
+          - name: ai
+            context: .
+            dockerfile: apps/ai/Dockerfile
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Dockerfile
+        id: check
+        run: |
+          if [ -f "${{ matrix.dockerfile }}" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Image name (GHCR requires lowercase)
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cloudmedia-${{ matrix.name }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+        if: steps.check.outputs.present == 'true'
+      - uses: docker/login-action@v3
+        if: steps.check.outputs.present == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        if: steps.check.outputs.present == 'true'
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.name }}
+          # vX.Y.Z (the git tag) + sha-<short>
+          tags: |
+            type=ref,event=tag
+            type=sha,format=short
+      - uses: docker/build-push-action@v6
+        if: steps.check.outputs.present == 'true'
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          provenance: true
+          sbom: true
+
+  deploy:
+    name: Deploy to production
+    needs: [images]
+    if: always() && (needs.images.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: production
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if ! printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
+            echo "invalid tag: $tag" >&2
+            exit 1
+          fi
+          echo "value=$tag" >> "$GITHUB_OUTPUT"
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+      - name: Deploy (pull, migrate, switch, health-check, auto-rollback)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          TAG: ${{ steps.tag.outputs.value }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ServerAliveInterval=30 \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "sudo /opt/cloudmedia/scripts/deploy.sh '${TAG}'"
+      - name: Summary
+        if: always()
+        env:
+          TAG: ${{ steps.tag.outputs.value }}
+          RESULT: ${{ job.status }}
+        run: |
+          {
+            echo "### Production deploy: \`${TAG}\` — ${RESULT}"
+            echo
+            echo "On failure deploy.sh rolls back to the tag in /opt/cloudmedia/.last-good-tag automatically;"
+            echo "check the step log above, then docs/OPERATIONS.md (Rollback)."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

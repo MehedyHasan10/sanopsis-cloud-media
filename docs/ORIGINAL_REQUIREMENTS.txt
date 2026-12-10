@@ -1,0 +1,801 @@
+# Project: Self-Hosted Cloud Media & Digital Asset Management Platform
+
+Act as a Senior Software Architect, Full Stack Engineer, DevOps Engineer, UI/UX Designer, Database Architect and Cybersecurity Engineer.
+
+Build a complete, production-ready, scalable, self-hosted cloud media management platform similar to Cloudinary. The platform must provide centralized file storage, public file delivery, media transformation, document hosting, project management and developer API integration.
+
+The system must be fully functional, not a prototype. Do not use mock data, placeholder functionality or hardcoded dashboard statistics.
+
+## 1. Existing Cloud Infrastructure
+
+- Infrastructure: Public Cloud Server
+- RAM: 32 GB
+- Storage: 500 GB
+- Operating System: Ubuntu 24.04 LTS
+- Deployment: Self-hosted
+- Reverse Proxy: Nginx
+- SSL: HTTPS
+- CDN: Cloudflare
+- CPU: Detect available server resources before configuring worker concurrency.
+
+Use the existing server storage as the primary object storage. Do not require paid third-party media storage or Cloudinary APIs.
+
+## 2. Technology Stack
+
+### Frontend
+- Next.js
+- TypeScript
+- Tailwind CSS
+- shadcn/ui
+- TanStack Query
+- Recharts
+- Lucide Icons
+
+### Backend
+- NestJS
+- Node.js
+- TypeScript
+- REST API
+- gRPC for internal service communication where appropriate
+- Protocol Buffers
+- Swagger / OpenAPI
+
+### Database and Storage
+- PostgreSQL
+- Prisma ORM
+- MinIO or a maintained S3-compatible self-hosted object storage solution
+- Redis
+- BullMQ
+
+### Media Processing
+- Sharp and libvips for image processing
+- FFmpeg and FFprobe for video and audio processing
+- Python and FastAPI for optional AI processing
+- ClamAV for malware scanning
+
+### DevOps
+- Docker
+- Docker Compose
+- Nginx
+- GitHub Actions
+- Prometheus
+- Grafana
+
+Use compatible, maintained dependency versions and provide a reproducible installation.
+
+## 3. System Architecture
+
+Build a modular, microservices-ready architecture containing:
+
+- API Gateway
+- Authentication Service
+- User Management Service
+- Organization Service
+- Project Management Service
+- Asset Management Service
+- Storage Service
+- Image Processing Service
+- Video Processing Service
+- Document Management Service
+- API Credential Service
+- Analytics Service
+- Notification Service
+- Background Job Workers
+- Audit Logging Service
+
+Use REST APIs for external applications and public integrations.
+
+Use gRPC for synchronous internal communication between independently deployed services where beneficial.
+
+Use Redis and BullMQ for asynchronous media processing, retries, scheduled jobs and background operations.
+
+Do not transfer large media files through gRPC unnecessarily. Pass object storage references between services.
+
+## 4. User Authentication and Management
+
+Implement:
+
+- User registration
+- Login and logout
+- Email verification
+- Forgot password
+- Reset password
+- JWT access and refresh tokens
+- Two-factor authentication
+- Session management
+- Device management
+- Login history
+- Account suspension
+- Profile management
+- Role-Based Access Control
+
+Supported roles:
+
+- Super Admin
+- Organization Owner
+- Administrator
+- Project Manager
+- Developer
+- Editor
+- Viewer
+
+## 5. Dashboard
+
+Build a professional dashboard displaying real-time information:
+
+- Total users
+- Total organizations
+- Total projects
+- Total uploaded assets
+- Total images
+- Total videos
+- Total documents
+- Total audio files
+- Total storage capacity
+- Used storage
+- Available storage
+- Total bandwidth usage
+- Daily API requests
+- Successful and failed uploads
+- Processing jobs
+- Active transformations
+- Recent activity
+- Server CPU usage
+- RAM usage
+- Disk usage
+- Network usage
+- System health
+
+Include interactive charts, date-range filters and project-based filtering.
+
+All statistics must come from actual backend data.
+
+## 6. Multi-Organization and Project Management
+
+Allow users to create multiple organizations and projects.
+
+Each project must have:
+
+- Unique project ID
+- Project name
+- Project slug
+- Project description
+- Cloud name
+- API key
+- API secret
+- Storage quota
+- Bandwidth quota
+- Upload restrictions
+- Allowed file formats
+- Team members
+- Custom domain
+- Usage statistics
+- Development, staging and production environments
+
+Ensure complete data isolation between organizations and projects.
+
+## 7. Media Library
+
+Create an advanced digital asset management interface supporting:
+
+- Drag-and-drop uploads
+- Multiple file uploads
+- Folder uploads
+- Resumable uploads
+- Multipart uploads
+- Upload progress indicators
+- Folder and subfolder management
+- Grid view
+- List view
+- File preview
+- Image gallery
+- Video player
+- Audio player
+- PDF viewer
+- File details
+- Rename files
+- Move files
+- Copy files
+- Duplicate detection using file hashes
+- Bulk selection
+- Bulk download
+- Bulk delete
+- Search and filtering
+- Tags
+- Favorites
+- Recently uploaded assets
+- File version history
+- Replace existing files
+- Recycle bin
+- Restore deleted files
+- Permanent deletion
+
+Support pagination and configurable page sizes.
+
+## 8. Supported File Formats
+
+Support the following file categories:
+
+### Images
+JPG, JPEG, PNG, WebP, AVIF, GIF, BMP, TIFF, HEIC and SVG.
+
+### Videos
+MP4, MOV, AVI, MKV, WebM and MPEG.
+
+### Documents
+PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, CSV, TXT and JSON.
+
+### Audio
+MP3, WAV, AAC, FLAC, OGG and M4A.
+
+### Archives
+ZIP, RAR, TAR, GZIP and 7Z.
+
+Implement configurable maximum file sizes based on project quotas and server resources.
+
+Validate actual file content and MIME type instead of trusting only the file extension.
+
+## 9. Public File Hosting and Delivery
+
+This is a primary requirement.
+
+Every approved public asset must automatically receive a unique, permanent public URL.
+
+Public files must be accessible without login, authentication, API key or access token.
+
+Example:
+
+https://media.example.com/project-name/images/product.webp
+
+https://media.example.com/project-name/videos/promotion.mp4
+
+https://media.example.com/project-name/documents/catalog.pdf
+
+https://media.example.com/project-name/audio/music.mp3
+
+Implement:
+
+- Automatic public URL generation
+- Copy URL button
+- Direct file downloads
+- Public file previews
+- Embeddable media URLs
+- HTML embed code generation
+- Custom public IDs
+- Custom file names
+- Custom domains
+- QR code generation for public URLs
+- CDN caching
+- HTTP range requests
+- ETag support
+- Cache-Control headers
+- Cache invalidation
+- Public URL revocation
+- Configurable CORS policies
+- HTTPS delivery
+
+Public URLs must work independently of the dashboard.
+
+Public users can view, download and share published assets, but cannot upload, modify, delete or browse other project files.
+
+Support public, private and signed access modes. Allow project administrators to configure public access as the default for non-sensitive assets.
+
+Keep object storage buckets private and deliver assets through the controlled delivery service.
+
+## 10. Image Transformation Engine
+
+Build a complete URL-based image transformation engine using Sharp and libvips.
+
+Support:
+
+- Resize
+- Crop
+- Fit
+- Fill
+- Scale
+- Compression
+- Quality adjustment
+- Format conversion
+- Rotation
+- Horizontal and vertical flipping
+- Rounded corners
+- Blur
+- Sharpen
+- Grayscale
+- Sepia
+- Brightness
+- Contrast
+- Saturation
+- Watermark
+- Text overlay
+- Image overlay
+- Background color
+- Thumbnail generation
+- Aspect ratio adjustment
+- Responsive image generation
+- Automatic format optimization
+
+Example transformation URL:
+
+https://media.example.com/project/w_500,h_700,q_80,f_webp,c_fill/product.jpg
+
+Supported parameters:
+
+- w: Width
+- h: Height
+- q: Quality
+- f: Format
+- c: Crop mode
+- r: Border radius
+- a: Rotation
+- e: Effects
+- ar: Aspect ratio
+- bg: Background color
+- wm: Watermark
+
+Generate transformed images on demand and cache them for subsequent requests.
+
+Implement transformation limits, pixel limits, processing timeouts, request deduplication and rate limiting to prevent resource exhaustion.
+
+Never overwrite the original asset during transformation.
+
+## 11. Transformation Studio
+
+Create an interactive image editing studio with:
+
+- Original image preview
+- Transformed image preview
+- Before-and-after comparison
+- Width and height controls
+- Aspect ratio selector
+- Quality slider
+- Format selector
+- Crop controls
+- Image effects
+- Watermark editor
+- Output file size comparison
+- Compression percentage
+- Generated transformation URL
+- Copy URL button
+- Download transformed image
+- Save transformation preset
+
+All transformations must work using the actual backend processing engine.
+
+## 12. Video and Audio Processing
+
+Use FFmpeg and FFprobe to implement:
+
+- Video compression
+- Video format conversion
+- Video resizing
+- Resolution adjustment
+- Bitrate adjustment
+- Frame rate adjustment
+- Video trimming
+- Video cropping
+- Thumbnail generation
+- Poster image generation
+- Video watermark
+- Audio extraction
+- Audio compression
+- Audio format conversion
+- Video metadata extraction
+- HLS streaming
+- Adaptive bitrate streaming
+
+Support configurable output resolutions, including 360p, 480p, 720p, 1080p and 4K where source quality and server resources permit.
+
+Process heavy tasks using background workers with controlled concurrency, retries and resource limits.
+
+## 13. Document Management
+
+Implement complete document hosting functionality:
+
+- Public document URLs
+- Secure document uploads
+- PDF preview
+- PDF compression
+- PDF thumbnail generation
+- PDF page-to-image conversion
+- Document metadata extraction
+- Office document preview through safe conversion where supported
+- Document version management
+- Direct downloads
+- Document sharing
+- Expiring document links
+- File integrity validation
+- Malware scanning
+
+Serve unsafe active-content formats as downloads or from an isolated delivery origin.
+
+## 14. AI-Powered Media Tools
+
+Create an extensible AI processing service supporting:
+
+- Background removal
+- Automatic image tagging
+- Object detection
+- Smart cropping
+- OCR text extraction
+- Image classification
+- Similar image detection
+- Automatic alt-text generation
+- Duplicate image recognition
+- Image quality analysis
+- Content moderation
+
+Prioritize self-hosted open-source AI models.
+
+Make AI features independently configurable and optional. Support CPU-based processing and optional GPU acceleration.
+
+## 15. Developer API Management
+
+Create a developer dashboard containing:
+
+- API keys
+- API secrets
+- Generate credentials
+- Revoke credentials
+- Rotate credentials
+- API permissions
+- API usage
+- API request logs
+- IP restrictions
+- Rate limiting
+- Upload presets
+- Signed upload requests
+- Webhook configuration
+- API testing console
+- Developer documentation
+
+Never expose API secrets in public frontend code.
+
+Store credentials securely, display newly generated secrets only when necessary, and support secure rotation.
+
+## 16. REST API Endpoints
+
+Implement versioned REST APIs, including:
+
+POST /api/v1/auth/register
+
+POST /api/v1/auth/login
+
+POST /api/v1/upload
+
+POST /api/v1/upload/bulk
+
+POST /api/v1/upload/presigned
+
+GET /api/v1/assets
+
+GET /api/v1/assets/:id
+
+PATCH /api/v1/assets/:id
+
+DELETE /api/v1/assets/:id
+
+POST /api/v1/assets/:id/restore
+
+POST /api/v1/assets/:id/transform
+
+POST /api/v1/assets/:id/publish
+
+POST /api/v1/assets/:id/unpublish
+
+POST /api/v1/assets/:id/share
+
+GET /api/v1/projects
+
+POST /api/v1/projects
+
+GET /api/v1/folders
+
+POST /api/v1/folders
+
+GET /api/v1/usage
+
+POST /api/v1/keys
+
+DELETE /api/v1/keys/:id
+
+GET /api/v1/jobs/:id
+
+GET /api/v1/health
+
+Generate complete Swagger documentation with request examples, response schemas, error responses and authentication requirements.
+
+## 17. Developer SDKs
+
+Provide SDKs and integration examples for:
+
+- JavaScript
+- TypeScript
+- Node.js
+- Python
+- PHP
+- Dart / Flutter
+- React
+- Next.js
+- Django
+
+Provide complete examples for uploading, deleting, transforming and retrieving public asset URLs.
+
+## 18. Storage Management
+
+Use the existing 500 GB server storage.
+
+Initial configurable allocation:
+
+- Original assets: 300 GB
+- Transformed assets: 100 GB
+- Database and applications: 30 GB
+- Cache, temporary files and logs: 20 GB
+- Reserved free space: 50 GB
+
+Detect actual available disk capacity before applying quotas.
+
+Implement:
+
+- Storage monitoring
+- Project-based storage allocation
+- Storage quotas
+- Disk usage alerts
+- Configurable upload limits
+- Temporary file cleanup
+- Cache cleanup
+- Unused transformation cleanup
+- Duplicate file detection
+- Storage lifecycle policies
+- Backup scheduling
+- Database backup
+- Asset backup
+- Backup restoration
+- S3-compatible storage integration
+- Additional storage provider integration
+
+Prevent uploads when critical storage thresholds are reached.
+
+Backups must support a separate server or external storage destination.
+
+## 19. Analytics and Reporting
+
+Implement real analytics for:
+
+- Daily, weekly, monthly and yearly uploads
+- Storage consumption
+- Bandwidth consumption
+- API usage
+- Most accessed assets
+- Most active projects
+- Transformation requests
+- Cache hit ratio
+- Failed requests
+- Download statistics
+- Processing time
+- Storage growth
+- File format distribution
+
+Support CSV, Excel and PDF report exports.
+
+## 20. Super Admin Panel
+
+Create a separate administration panel with:
+
+- All users
+- All organizations
+- All projects
+- All assets
+- User suspension
+- Project suspension
+- Storage allocation
+- Bandwidth allocation
+- API usage limits
+- System configuration
+- File format restrictions
+- Worker management
+- Processing queue monitoring
+- Failed job management
+- Server health
+- System logs
+- Security logs
+- Audit logs
+- Backup and restoration
+- Maintenance mode
+- Feature management
+- Email configuration
+
+Support future subscription plans, billing and payment integration without requiring payment processing in the initial release.
+
+## 21. Security Requirements
+
+Implement production-grade security:
+
+- JWT authentication
+- Role-Based Access Control
+- Organization and project isolation
+- Secure password hashing
+- API key authentication
+- Signed URLs
+- Rate limiting
+- Input validation
+- SQL injection protection
+- XSS protection
+- CSRF protection where applicable
+- SSRF protection
+- Path traversal protection
+- File MIME validation
+- Malware scanning
+- Brute-force protection
+- Secure HTTP headers
+- HTTPS
+- Audit logs
+- Request ID tracking
+- Secure secret management
+- Upload size limits
+- Decompression bomb protection
+- Image pixel limits
+- Processing timeouts
+- Sandboxed media processing
+- Resource exhaustion protection
+
+Prevent unauthorized file access, cross-project data exposure and public bucket enumeration.
+
+Do not expose PostgreSQL, Redis, object storage administration or internal gRPC services directly to the public internet.
+
+## 22. UI/UX Design Requirements
+
+Design a modern, premium, enterprise-level SaaS application inspired by Cloudinary, Vercel, Linear and Stripe without copying their branding.
+
+Design system:
+
+- Clean and minimal interface
+- Professional sidebar navigation
+- Light mode
+- Dark mode
+- System theme mode
+- Responsive desktop, tablet and mobile layouts
+- Collapsible sidebar
+- Global search
+- Command palette
+- Breadcrumb navigation
+- Notification center
+- Skeleton loading
+- Toast notifications
+- Empty states
+- Error states
+- Confirmation dialogs
+- Accessible components
+- Keyboard shortcuts
+
+Main sidebar:
+
+- Overview
+- Media Library
+- Images
+- Videos
+- Documents
+- Audio
+- Folders
+- Transformation Studio
+- AI Tools
+- Projects
+- Upload Presets
+- API Keys
+- Webhooks
+- Analytics
+- Storage
+- Processing Jobs
+- Team Members
+- Activity Logs
+- Developer Documentation
+- Settings
+
+Use a consistent indigo, slate and neutral color palette with appropriate semantic colors.
+
+## 23. Domain Configuration
+
+Support configurable domains:
+
+- cloud.example.com — Main dashboard
+- api.cloud.example.com — REST API
+- media.example.com — Public asset delivery
+- admin.cloud.example.com — Super Admin
+- docs.cloud.example.com — Developer documentation
+- status.cloud.example.com — System status
+
+Provide Nginx configurations, SSL setup instructions and Cloudflare DNS configuration.
+
+Do not hardcode domains in the source code.
+
+## 24. Deployment and DevOps
+
+Provide:
+
+- Dockerfiles
+- Docker Compose development configuration
+- Docker Compose production configuration
+- Environment variable templates
+- PostgreSQL migration scripts
+- Database seed scripts
+- Nginx configuration
+- Health checks
+- Persistent storage volumes
+- Automated deployment pipeline
+- GitHub Actions workflows
+- Automatic service restart policies
+- Resource limits
+- Database backup scripts
+- Log rotation
+- Monitoring configuration
+- Rollback procedures
+- Installation documentation
+
+The application must support local development on Windows using VS Code and production deployment on Ubuntu.
+
+Do not modify existing production applications, databases or Nginx configurations without explicit approval.
+
+## 25. Testing and Quality Assurance
+
+Implement comprehensive automated testing:
+
+- Unit testing
+- Integration testing
+- API testing
+- End-to-end testing
+- Authentication testing
+- Authorization testing
+- File upload testing
+- Public URL testing without authentication
+- Image transformation testing
+- Video processing testing
+- Document download testing
+- Cross-project isolation testing
+- Storage quota testing
+- Concurrent upload testing
+- Performance testing
+- Security testing
+- Responsive UI testing
+- Regression testing
+- Backup and restoration testing
+
+Use Jest, Supertest, Playwright and k6 where appropriate.
+
+Test real workflows and fix discovered issues before declaring a module complete.
+
+## 26. Development Execution Instructions
+
+Before writing code:
+
+1. Inspect the existing repository and development environment.
+2. Create the complete system architecture.
+3. Define the database schema and relationships.
+4. Define the REST API contracts.
+5. Define the gRPC service contracts where necessary.
+6. Create the folder structure.
+7. Establish the development roadmap and implementation checklist.
+
+Then implement the application module by module.
+
+After completing each module:
+
+- Run linting.
+- Run TypeScript type checking.
+- Run database validation.
+- Execute automated tests.
+- Verify frontend and backend integration.
+- Fix errors and regressions.
+- Update the implementation checklist.
+- Update technical documentation.
+
+Prioritize the complete core platform first: authentication, projects, object storage, public URLs, media library, API credentials, image transformations and security.
+
+Then implement video processing, document management, analytics, AI tools and advanced infrastructure.
+
+Do not stop after creating the UI. Every button, form, filter, API endpoint and processing operation must have real functionality.
+
+Do not claim a feature is complete unless it has been implemented and verified.
+
+The final deliverable must be a fully functional, maintainable, secure and self-hosted Cloudinary alternative with public media and document hosting, developer APIs, dynamic transformations and centralized cloud asset management.
+
+Start by generating the architecture, database schema, project structure and implementation checklist, then proceed with development.

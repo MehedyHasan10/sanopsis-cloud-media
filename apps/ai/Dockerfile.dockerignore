@@ -1,0 +1,13 @@
+# Build-context filter for apps/ai/Dockerfile (BuildKit reads <Dockerfile>.dockerignore next to the
+# Dockerfile and it takes precedence over a root .dockerignore). Paths are relative to the build
+# context, which is the REPOSITORY ROOT. Allow-list: only proto/ and the AI app are sent.
+*
+!proto
+!apps/ai/requirements*.txt
+!apps/ai/scripts
+!apps/ai/cloudmedia_ai
+
+# never ship caches or locally generated stubs (the image regenerates them from /proto)
+**/__pycache__
+**/*.pyc
+apps/ai/cloudmedia_ai/_proto
