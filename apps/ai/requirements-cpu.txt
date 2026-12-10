@@ -3,5 +3,5 @@
 # only pick the CPU builds even though PyPI stays the primary index.
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.14.1+cpu
-torchvision==0.29.1+cpu
+torchvision==0.29.2+cpu
 onnxruntime==1.32.0
