@@ -30,7 +30,7 @@ numpy==2.5.5
 scipy==1.18.1
 imagehash==4.3.2
 # Headless build: no libGL/X11 in the image. 4.x line kept for RapidOCR compatibility.
-opencv-python-headless==4.14.0.94
+opencv-python-headless==5.1.0.95
 
 # ---- Models -------------------------------------------------------------------------------
 # embed + tag (OpenCLIP ViT-B-32 / laion2b_s34b_b79k)
