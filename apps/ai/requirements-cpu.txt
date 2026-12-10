@@ -2,6 +2,6 @@
 # ~200 MB instead of ~3 GB of CUDA libraries. The `+cpu` local version pins guarantee pip can
 # only pick the CPU builds even though PyPI stays the primary index.
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.14.1+cpu
+torch==2.15.0+cpu
 torchvision==0.29.1+cpu
 onnxruntime==1.32.0
