@@ -30,7 +30,7 @@
     "@cloudmedia/shared": "*",
     "@grpc/grpc-js": "^1.14.0",
     "@grpc/proto-loader": "^0.8.0",
-    "@nestjs/common": "^11.1.0",
+    "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^11.1.0",
     "@nestjs/microservices": "^11.1.0",
     "@nestjs/platform-express": "^11.1.0",
