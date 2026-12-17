@@ -85,7 +85,7 @@ services:
 
   gotenberg:
     profiles: [docs, app]
-    image: gotenberg/gotenberg:9.13.0
+    image: gotenberg/gotenberg:9.14.0
     command: [gotenberg, --api-timeout=120s, --chromium-disable-javascript=true, --chromium-deny-list=^file:(?!//\/tmp/).*, --libreoffice-auto-start=true]
     ports: ['127.0.0.1:${DEV_GOTENBERG_PORT:-53000}:3000']
     restart: unless-stopped
