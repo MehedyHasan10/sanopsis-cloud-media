@@ -16,7 +16,7 @@
 # grpcio, grpcio-tools (requirements-codegen.txt) and protobuf MUST move together: stubs are
 # generated at build time and refuse to load on an older runtime.
 grpcio==1.86.0
-protobuf==7.36.2
+protobuf==7.37.0
 fastapi==0.166.0
 uvicorn==0.56.0
 prometheus_client==0.26.0

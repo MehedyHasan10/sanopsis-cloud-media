@@ -6,7 +6,7 @@
 #   python -m pytest
 -r requirements-codegen.txt
 grpcio==1.86.0
-protobuf==7.36.2
+protobuf==7.37.0
 fastapi==0.166.0
 uvicorn==0.56.0
 prometheus_client==0.26.0
