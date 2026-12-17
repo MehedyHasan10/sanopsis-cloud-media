@@ -263,7 +263,7 @@ services:
 
   gotenberg:
     profiles: [docs]
-    image: ${GOTENBERG_IMAGE:-gotenberg/gotenberg:9.13.0}
+    image: ${GOTENBERG_IMAGE:-gotenberg/gotenberg:9.14.0}
     command:
       - gotenberg
       - --api-timeout=120s
