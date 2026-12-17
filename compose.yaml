@@ -76,7 +76,7 @@ services:
 
   mailpit:
     # Real SMTP server that captures outgoing mail for development (web UI on :58025).
-    image: axllent/mailpit:v1.34.1
+    image: axllent/mailpit:v1.35.1
     ports:
       - '127.0.0.1:${DEV_SMTP_PORT:-51025}:1025'
       - '127.0.0.1:${DEV_MAIL_UI_PORT:-58025}:8025'
