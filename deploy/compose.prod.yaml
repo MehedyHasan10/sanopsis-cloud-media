@@ -165,7 +165,7 @@ services:
     logging: *logging
 
   redis:
-    image: ${REDIS_IMAGE:-redis:8.8-alpine}
+    image: ${REDIS_IMAGE:-redis:8.12-alpine}
     # The password is read from the environment by the shell so it never appears in the compose
     # model or `docker inspect` Cmd. noeviction: BullMQ must never lose keys silently.
     command:
